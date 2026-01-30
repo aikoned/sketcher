@@ -331,6 +331,16 @@ input[type="number"]:focus {
     color: #555;
 }
 
+.tool-group .btn {
+    padding: 10px 15px;
+    font-size: 14px;
+}
+
+.tool-group .btn.active-tool {
+    box-shadow: 0 0 0 3px rgba(102, 126, 234, 0.6);
+    transform: scale(1.05);
+}
+
 #colorPicker {
     width: 50px;
     height: 35px;
