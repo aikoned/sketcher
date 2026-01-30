@@ -321,10 +321,15 @@ io.on('connection', (socket) => {
         lobby.gameState = 'drawing';
         lobby.roundStartTime = Date.now();
         
+        // Create word hint showing format (e.g., "___ _____" for "Ice Cream")
+        const wordHint = lobby.currentTopic.split('').map(char => char === ' ' ? ' ' : '_').join('');
+        
         io.to(socket.lobbyId).emit('topicSelected', {
             gameState: lobby.gameState,
             topicLength: lobby.currentTopic.length,
-            drawTime: lobby.drawTime
+            wordHint: wordHint,
+            drawTime: lobby.drawTime,
+            drawingData: lobby.drawingData
         });
         
         // Set a timer to end the round automatically

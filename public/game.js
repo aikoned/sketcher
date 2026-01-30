@@ -453,8 +453,19 @@ socket.on('topicChoices', (data) => {
 socket.on('topicSelected', (data) => {
     if (!isSketcher) {
         currentSketcherInfo.textContent = 'Sketcher is drawing...';
-        topicInfo.textContent = `Word length: ${data.topicLength} letters`;
+        // Show word hint with underscores preserving spaces (e.g., "___ _____" for "Ice Cream")
+        topicInfo.innerHTML = `<span class="word-hint">${data.wordHint}</span>`;
         ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        
+        // Sync any existing drawing data
+        if (data.drawingData && data.drawingData.length > 0) {
+            data.drawingData.forEach(stroke => {
+                if (stroke.type === 'line') {
+                    drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+                }
+            });
+        }
+        
         // Re-enable guess input for new round
         guessField.disabled = false;
         submitGuessBtn.disabled = false;
