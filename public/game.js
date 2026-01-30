@@ -218,6 +218,12 @@ function addGameMessage(message, type = 'info') {
     messageDiv.className = `game-message ${type}`;
     messageDiv.textContent = message;
     gameMessages.appendChild(messageDiv);
+    
+    // Limit messages to prevent memory issues
+    while (gameMessages.children.length > 50) {
+        gameMessages.removeChild(gameMessages.firstChild);
+    }
+    
     gameMessages.scrollTop = gameMessages.scrollHeight;
 }
 
@@ -270,7 +276,10 @@ socket.on('playerJoined', (data) => {
 
 socket.on('playerLeft', (data) => {
     updatePlayersList(data.players);
-    updatePlayersScores(data.players);
+    // Only update scores if we're in game
+    if (!gameScreen.classList.contains('hidden')) {
+        updatePlayersScores(data.players);
+    }
 });
 
 socket.on('roundStarted', (data) => {
@@ -313,6 +322,10 @@ socket.on('topicSelected', (data) => {
         currentSketcherInfo.textContent = 'Sketcher is drawing...';
         topicInfo.textContent = `Word length: ${data.topicLength} letters`;
         ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        // Re-enable guess input for new round
+        guessField.disabled = false;
+        submitGuessBtn.disabled = false;
+        guessField.placeholder = 'Type your guess here...';
     }
 });
 
@@ -326,6 +339,12 @@ socket.on('drawing', (data) => {
 
 socket.on('correctGuess', (data) => {
     addGameMessage(`${data.playerName} guessed correctly! (+${data.points} pts)`, 'correct');
+    // Disable guess input if this player guessed correctly
+    if (data.playerName === myPlayerName) {
+        guessField.disabled = true;
+        submitGuessBtn.disabled = true;
+        guessField.placeholder = 'You guessed correctly!';
+    }
 });
 
 socket.on('wrongGuess', () => {
@@ -351,4 +370,12 @@ socket.on('roundEnded', (data) => {
 
 socket.on('error', (data) => {
     showError(data.message);
+});
+
+socket.on('disconnect', () => {
+    showError('Disconnected from server. Please refresh the page.');
+});
+
+socket.on('connect_error', () => {
+    showError('Failed to connect to server. Please check your connection.');
 });

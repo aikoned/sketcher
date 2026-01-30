@@ -21,7 +21,12 @@ const topics = [
 ];
 
 function getRandomTopics(count = 3) {
-    const shuffled = [...topics].sort(() => Math.random() - 0.5);
+    // Fisher-Yates shuffle for uniform distribution
+    const shuffled = [...topics];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
     return shuffled.slice(0, count);
 }
 
@@ -81,16 +86,54 @@ function calculatePoints(position, totalPlayers, timeTaken) {
     return basePoints + timeBonus;
 }
 
+function endRound(lobby) {
+    // Award points to sketcher based on how many people guessed
+    const sketcher = lobby.players.get(lobby.currentSketcherId);
+    if (sketcher) {
+        const sketcherPoints = lobby.guesses.length * 25;
+        sketcher.score += sketcherPoints;
+        lobby.scores.set(lobby.currentSketcherId, sketcher.score);
+    }
+    
+    lobby.gameState = 'finished';
+    
+    io.to(lobby.id).emit('roundEnded', {
+        topic: lobby.currentTopic,
+        scores: Array.from(lobby.players.values()).map(p => ({
+            name: p.name,
+            score: p.score
+        })).sort((a, b) => b.score - a.score),
+        guesses: lobby.guesses
+    });
+}
+
 io.on('connection', (socket) => {
     console.log('New client connected:', socket.id);
     
     socket.on('createLobby', (data) => {
-        const lobbyId = Math.random().toString(36).substring(2, 8).toUpperCase();
-        const lobby = createLobby(lobbyId, socket.id, data.playerName);
+        // Validate player name
+        if (!data.playerName || typeof data.playerName !== 'string') {
+            socket.emit('error', { message: 'Invalid player name' });
+            return;
+        }
+        const playerName = data.playerName.trim().substring(0, 20);
+        if (playerName.length === 0) {
+            socket.emit('error', { message: 'Player name cannot be empty' });
+            return;
+        }
+        
+        // Generate unique lobby ID
+        let lobbyId;
+        do {
+            lobbyId = Math.random().toString(36).substring(2, 8).toUpperCase();
+        } while (lobbies.has(lobbyId));
+        
+        const lobby = createLobby(lobbyId, socket.id, playerName);
         
         socket.join(lobbyId);
         socket.lobbyId = lobbyId;
-        socket.playerName = data.playerName;
+        socket.playerName = playerName;
+        socket.isHost = true;
         
         socket.emit('lobbyCreated', {
             lobbyId: lobbyId,
@@ -99,6 +142,23 @@ io.on('connection', (socket) => {
     });
     
     socket.on('joinLobby', (data) => {
+        // Validate lobby ID format
+        if (!data.lobbyId || typeof data.lobbyId !== 'string' || !/^[A-Z0-9]{6}$/.test(data.lobbyId)) {
+            socket.emit('error', { message: 'Invalid lobby ID format' });
+            return;
+        }
+        
+        // Validate player name
+        if (!data.playerName || typeof data.playerName !== 'string') {
+            socket.emit('error', { message: 'Invalid player name' });
+            return;
+        }
+        const playerName = data.playerName.trim().substring(0, 20);
+        if (playerName.length === 0) {
+            socket.emit('error', { message: 'Player name cannot be empty' });
+            return;
+        }
+        
         const lobby = lobbies.get(data.lobbyId);
         
         if (!lobby) {
@@ -113,7 +173,7 @@ io.on('connection', (socket) => {
         
         lobby.players.set(socket.id, {
             id: socket.id,
-            name: data.playerName,
+            name: playerName,
             score: 0,
             hasGuessed: false
         });
@@ -121,7 +181,7 @@ io.on('connection', (socket) => {
         
         socket.join(data.lobbyId);
         socket.lobbyId = data.lobbyId;
-        socket.playerName = data.playerName;
+        socket.playerName = playerName;
         
         socket.emit('lobbyJoined', {
             lobbyId: data.lobbyId,
@@ -136,6 +196,12 @@ io.on('connection', (socket) => {
     socket.on('startGame', () => {
         const lobby = lobbies.get(socket.lobbyId);
         if (!lobby) return;
+        
+        // Only host can start the game
+        if (!socket.isHost) {
+            socket.emit('error', { message: 'Only the host can start the game' });
+            return;
+        }
         
         if (lobby.players.size < 2) {
             socket.emit('error', { message: 'Need at least 2 players to start' });
@@ -159,6 +225,12 @@ io.on('connection', (socket) => {
         const lobby = lobbies.get(socket.lobbyId);
         if (!lobby || lobby.currentSketcherId !== socket.id) return;
         
+        // Validate topic is one of the provided choices
+        if (!data.topic || !lobby.topicChoices.includes(data.topic)) {
+            socket.emit('error', { message: 'Invalid topic selection' });
+            return;
+        }
+        
         lobby.currentTopic = data.topic;
         lobby.gameState = 'drawing';
         
@@ -172,7 +244,44 @@ io.on('connection', (socket) => {
         const lobby = lobbies.get(socket.lobbyId);
         if (!lobby || lobby.currentSketcherId !== socket.id) return;
         
-        lobby.drawingData.push(data);
+        // Validate drawing data
+        if (!data || !data.type) return;
+        
+        if (data.type === 'clear') {
+            // Clear is valid
+            lobby.drawingData = [];
+        } else if (data.type === 'line') {
+            // Validate line data
+            if (typeof data.x1 !== 'number' || typeof data.y1 !== 'number' ||
+                typeof data.x2 !== 'number' || typeof data.y2 !== 'number' ||
+                typeof data.size !== 'number' || typeof data.color !== 'string') {
+                return;
+            }
+            
+            // Validate coordinates are within canvas bounds
+            if (data.x1 < 0 || data.x1 > 800 || data.y1 < 0 || data.y1 > 600 ||
+                data.x2 < 0 || data.x2 > 800 || data.y2 < 0 || data.y2 > 600) {
+                return;
+            }
+            
+            // Validate size is reasonable
+            if (data.size < 1 || data.size > 20) {
+                return;
+            }
+            
+            // Validate color is a hex color
+            if (!/^#[0-9A-Fa-f]{6}$/.test(data.color)) {
+                return;
+            }
+            
+            // Limit drawing data to prevent memory issues
+            if (lobby.drawingData.length < 10000) {
+                lobby.drawingData.push(data);
+            }
+        } else {
+            return; // Unknown type
+        }
+        
         socket.broadcast.to(socket.lobbyId).emit('drawing', data);
     });
     
@@ -183,8 +292,11 @@ io.on('connection', (socket) => {
         const player = lobby.players.get(socket.id);
         if (player.hasGuessed) return;
         
-        const guess = data.guess.trim().toLowerCase();
-        const correctAnswer = lobby.currentTopic.toLowerCase();
+        // Validate guess input
+        if (!data.guess || typeof data.guess !== 'string') return;
+        
+        const guess = data.guess.trim().replace(/\s+/g, ' ').toLowerCase();
+        const correctAnswer = lobby.currentTopic.trim().replace(/\s+/g, ' ').toLowerCase();
         
         if (guess === correctAnswer) {
             player.hasGuessed = true;
@@ -238,7 +350,8 @@ io.on('connection', (socket) => {
                     });
                     
                     // If sketcher left during game, end round
-                    if (lobby.currentSketcherId === socket.id && lobby.gameState !== 'waiting') {
+                    if (lobby.currentSketcherId === socket.id && 
+                        (lobby.gameState === 'choosing' || lobby.gameState === 'drawing')) {
                         endRound(lobby);
                     }
                 }
