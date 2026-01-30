@@ -5,7 +5,18 @@ const path = require('path');
 
 const app = express();
 const server = http.createServer(app);
-const io = socketIo(server);
+
+// Configure allowed origins for CORS - defaults to same-origin if not specified
+const allowedOrigins = process.env.ALLOWED_ORIGINS 
+    ? process.env.ALLOWED_ORIGINS.split(',').map(origin => origin.trim())
+    : undefined;
+
+const io = socketIo(server, {
+    cors: allowedOrigins ? {
+        origin: allowedOrigins,
+        methods: ['GET', 'POST']
+    } : undefined
+});
 
 app.use(express.static(path.join(__dirname, 'public')));
 
