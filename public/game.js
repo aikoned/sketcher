@@ -31,6 +31,8 @@ const colorButtons = document.querySelectorAll('.color-btn');
 const brushSize = document.getElementById('brushSize');
 const brushSizeValue = document.getElementById('brushSizeValue');
 const clearCanvasBtn = document.getElementById('clearCanvasBtn');
+const eraserBtn = document.getElementById('eraserBtn');
+const penBtn = document.getElementById('penBtn');
 
 const guessInput = document.getElementById('guessInput');
 const guessField = document.getElementById('guessField');
@@ -57,11 +59,13 @@ let currentLobbyId = null;
 let isHost = false;
 let isSketcher = false;
 let isDrawing = false;
+let isErasing = false;
 let lastX = 0;
 let lastY = 0;
 let timerInterval = null;
 let currentRound = 1;
 let totalRounds = 3;
+let currentPlayers = [];
 
 // Event Listeners
 createLobbyBtn.addEventListener('click', () => {
@@ -100,6 +104,18 @@ startGameBtn.addEventListener('click', () => {
 clearCanvasBtn.addEventListener('click', () => {
     ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     socket.emit('draw', { type: 'clear' });
+});
+
+eraserBtn.addEventListener('click', () => {
+    isErasing = true;
+    eraserBtn.classList.add('active-tool');
+    penBtn.classList.remove('active-tool');
+});
+
+penBtn.addEventListener('click', () => {
+    isErasing = false;
+    penBtn.classList.add('active-tool');
+    eraserBtn.classList.remove('active-tool');
 });
 
 submitGuessBtn.addEventListener('click', submitGuess);
@@ -202,8 +218,8 @@ function draw(e) {
     const x = coords.x;
     const y = coords.y;
     
-    const color = colorPicker.value;
-    const size = brushSize.value;
+    const color = isErasing ? '#FFFFFF' : colorPicker.value;
+    const size = parseInt(brushSize.value, 10);
     
     drawLine(lastX, lastY, x, y, color, size);
     
@@ -214,7 +230,7 @@ function draw(e) {
         x2: x,
         y2: y,
         color: color,
-        size: size
+        size: isErasing ? size * 2 : size
     });
     
     lastX = x;
@@ -370,8 +386,19 @@ socket.on('roundStarted', (data) => {
     currentRound = data.currentRound || 1;
     totalRounds = data.totalRounds || 3;
     
+    // Store and display players
+    if (data.players) {
+        currentPlayers = data.players;
+        updatePlayersScores(currentPlayers);
+    }
+    
     roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
     stopTimer();
+    
+    // Reset eraser state for new round
+    isErasing = false;
+    penBtn.classList.add('active-tool');
+    eraserBtn.classList.remove('active-tool');
     
     if (isSketcher) {
         showScreen(topicSelectionScreen);
@@ -407,6 +434,9 @@ socket.on('topicChoices', (data) => {
             topicInfo.innerHTML = `<strong>Draw: ${topic}</strong>`;
             gameMessages.innerHTML = '';
             ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+            
+            // Display current scores for sketcher
+            updatePlayersScores(currentPlayers);
             
             // Show end game button only for host
             if (isHost) {
@@ -446,6 +476,13 @@ socket.on('drawing', (data) => {
 
 socket.on('correctGuess', (data) => {
     addGameMessage(`${data.playerName} guessed correctly! (+${data.points} pts)`, 'correct');
+    
+    // Update scores display
+    if (data.players) {
+        currentPlayers = data.players;
+        updatePlayersScores(currentPlayers);
+    }
+    
     // Disable guess input if this player guessed correctly
     if (data.playerName === myPlayerName) {
         guessField.disabled = true;

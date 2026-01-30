@@ -297,7 +297,8 @@ io.on('connection', (socket) => {
             sketcherId: lobby.currentSketcherId,
             gameState: lobby.gameState,
             currentRound: lobby.currentRound,
-            totalRounds: lobby.totalRounds
+            totalRounds: lobby.totalRounds,
+            players: Array.from(lobby.players.values())
         });
         
         // Send topic choices only to sketcher
@@ -426,7 +427,8 @@ io.on('connection', (socket) => {
             io.to(socket.lobbyId).emit('correctGuess', {
                 playerName: player.name,
                 points: points,
-                guessCount: lobby.guesses.length
+                guessCount: lobby.guesses.length,
+                players: Array.from(lobby.players.values())
             });
             
             // Check if all players have guessed
