@@ -220,8 +220,9 @@ function draw(e) {
     
     const color = isErasing ? '#FFFFFF' : colorPicker.value;
     const size = parseInt(brushSize.value, 10);
+    const effectiveSize = isErasing ? Math.min(size * 2, 20) : size;
     
-    drawLine(lastX, lastY, x, y, color, size);
+    drawLine(lastX, lastY, x, y, color, effectiveSize);
     
     socket.emit('draw', {
         type: 'line',
@@ -230,7 +231,7 @@ function draw(e) {
         x2: x,
         y2: y,
         color: color,
-        size: isErasing ? size * 2 : size
+        size: effectiveSize
     });
     
     lastX = x;
