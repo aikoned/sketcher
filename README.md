@@ -45,7 +45,7 @@ npm install
 npm start
 ```
 
-The game will be available at http://localhost:3000
+The game will be available at https://sketcher-production.up.railway.app
 
 ### For Development
 The server runs on port 3000 by default. You can change this by setting the PORT environment variable:
