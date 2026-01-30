@@ -459,6 +459,19 @@ input[type="number"]:focus {
     margin-top: 20px;
 }
 
+.word-hint {
+    font-family: 'Courier New', Consolas, monospace;
+    font-size: 1.5em;
+    font-weight: bold;
+    letter-spacing: 3px;
+    color: #333;
+    background: #fff;
+    padding: 8px 12px;
+    border-radius: 8px;
+    display: inline-block;
+    margin-top: 5px;
+}
+
 @media (max-width: 768px) {
     .game-container {
         flex-direction: column;
