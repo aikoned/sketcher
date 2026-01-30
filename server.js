@@ -31,9 +31,21 @@ const topics = [
     'Cup', 'Bottle', 'Umbrella', 'Balloon', 'Clock', 'Key', 'Heart'
 ];
 
-function getRandomTopics(count = 3) {
+function getRandomTopics(count = 3, lobby = null) {
+    // Use custom words if available and configured
+    let wordPool = [...topics];
+    
+    if (lobby && lobby.customWords && lobby.customWords.length > 0) {
+        if (lobby.useCustomWordsOnly && lobby.customWords.length >= count) {
+            wordPool = [...lobby.customWords];
+        } else {
+            // Mix custom words with default words
+            wordPool = [...topics, ...lobby.customWords];
+        }
+    }
+    
     // Fisher-Yates shuffle for uniform distribution
-    const shuffled = [...topics];
+    const shuffled = [...wordPool];
     for (let i = shuffled.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
@@ -60,7 +72,9 @@ function createLobby(lobbyId, creatorId, creatorName) {
         drawTime: 90,
         roundTimer: null,
         sketcherOrder: [],
-        shouldResetScores: false
+        shouldResetScores: false,
+        customWords: [], // Custom words added by host
+        useCustomWordsOnly: false // Whether to use only custom words
     };
     
     lobby.players.set(creatorId, {
@@ -113,7 +127,7 @@ function startRound(lobby) {
     lobby.currentRound++;
     lobby.gameState = 'choosing';
     lobby.currentSketcherId = selectNextSketcher(lobby);
-    lobby.topicChoices = getRandomTopics(3);
+    lobby.topicChoices = getRandomTopics(3, lobby);
     lobby.drawingData = [];
     lobby.guesses = [];
     lobby.roundStartTime = Date.now();
@@ -393,6 +407,64 @@ io.on('connection', (socket) => {
             if (lobby.drawingData.length < 10000) {
                 lobby.drawingData.push(data);
             }
+        } else if (data.type === 'fill') {
+            // Validate fill data
+            if (typeof data.x !== 'number' || typeof data.y !== 'number' ||
+                typeof data.color !== 'string') {
+                return;
+            }
+            
+            // Validate coordinates
+            if (data.x < 0 || data.x > 800 || data.y < 0 || data.y > 600) {
+                return;
+            }
+            
+            // Validate color
+            if (!/^#[0-9A-Fa-f]{6}$/.test(data.color)) {
+                return;
+            }
+            
+            if (lobby.drawingData.length < 10000) {
+                lobby.drawingData.push(data);
+            }
+        } else if (data.type === 'shape') {
+            // Validate shape data
+            if (typeof data.shapeType !== 'string' || 
+                typeof data.x1 !== 'number' || typeof data.y1 !== 'number' ||
+                typeof data.x2 !== 'number' || typeof data.y2 !== 'number' ||
+                typeof data.color !== 'string' || typeof data.size !== 'number') {
+                return;
+            }
+            
+            // Validate shape type
+            if (!['rectangle', 'circle', 'line'].includes(data.shapeType)) {
+                return;
+            }
+            
+            // Validate coordinates
+            if (data.x1 < 0 || data.x1 > 800 || data.y1 < 0 || data.y1 > 600 ||
+                data.x2 < 0 || data.x2 > 800 || data.y2 < 0 || data.y2 > 600) {
+                return;
+            }
+            
+            // Validate size
+            if (data.size < 1 || data.size > 20) {
+                return;
+            }
+            
+            // Validate color
+            if (!/^#[0-9A-Fa-f]{6}$/.test(data.color)) {
+                return;
+            }
+            
+            if (lobby.drawingData.length < 10000) {
+                lobby.drawingData.push(data);
+            }
+        } else if (data.type === 'undo') {
+            // Remove the last drawing action
+            if (lobby.drawingData.length > 0) {
+                lobby.drawingData.pop();
+            }
         } else {
             return; // Unknown type
         }
@@ -450,13 +522,45 @@ io.on('connection', (socket) => {
         }
     });
     
-    socket.on('disconnect', () => {
-        console.log('Client disconnected:', socket.id);
+    // Custom words management
+    socket.on('updateCustomWords', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
         
+        // Only host can update custom words
+        if (!socket.isHost) {
+            socket.emit('error', { message: 'Only the host can update custom words' });
+            return;
+        }
+        
+        // Validate words array
+        if (!Array.isArray(data.words)) {
+            socket.emit('error', { message: 'Invalid words format' });
+            return;
+        }
+        
+        // Sanitize and validate each word
+        const sanitizedWords = data.words
+            .map(word => typeof word === 'string' ? word.trim().substring(0, 50) : '')
+            .filter(word => word.length > 0 && word.length <= 50);
+        
+        // Limit to 100 custom words
+        lobby.customWords = sanitizedWords.slice(0, 100);
+        lobby.useCustomWordsOnly = Boolean(data.useCustomWordsOnly) && sanitizedWords.length >= 3;
+        
+        socket.emit('customWordsUpdated', {
+            words: lobby.customWords,
+            useCustomWordsOnly: lobby.useCustomWordsOnly
+        });
+    });
+    
+    // Leave lobby
+    socket.on('leaveLobby', () => {
         if (socket.lobbyId) {
             const lobby = lobbies.get(socket.lobbyId);
             if (lobby) {
                 lobby.players.delete(socket.id);
+                socket.leave(socket.lobbyId);
                 
                 if (lobby.players.size === 0) {
                     // Clear timer before deleting lobby
@@ -465,6 +569,13 @@ io.on('connection', (socket) => {
                     }
                     lobbies.delete(socket.lobbyId);
                 } else {
+                    // If this was the host, transfer host to first remaining player
+                    if (socket.isHost) {
+                        const newHostId = Array.from(lobby.players.keys())[0];
+                        lobby.hostId = newHostId;
+                        io.to(newHostId).emit('becameHost');
+                    }
+                    
                     io.to(socket.lobbyId).emit('playerLeft', {
                         players: Array.from(lobby.players.values())
                     });
@@ -475,6 +586,169 @@ io.on('connection', (socket) => {
                         endRound(lobby);
                     }
                 }
+                
+                socket.lobbyId = null;
+                socket.playerName = null;
+                socket.isHost = false;
+                
+                socket.emit('leftLobby');
+            }
+        }
+    });
+    
+    // Reconnection support
+    socket.on('rejoinLobby', (data) => {
+        // Validate lobby ID format
+        if (!data.lobbyId || typeof data.lobbyId !== 'string' || !/^[A-Z0-9]{6}$/.test(data.lobbyId)) {
+            socket.emit('rejoinFailed', { message: 'Invalid lobby ID' });
+            return;
+        }
+        
+        // Validate player name
+        if (!data.playerName || typeof data.playerName !== 'string') {
+            socket.emit('rejoinFailed', { message: 'Invalid player name' });
+            return;
+        }
+        const playerName = data.playerName.trim().substring(0, 20);
+        if (playerName.length === 0) {
+            socket.emit('rejoinFailed', { message: 'Player name cannot be empty' });
+            return;
+        }
+        
+        const lobby = lobbies.get(data.lobbyId);
+        
+        if (!lobby) {
+            socket.emit('rejoinFailed', { message: 'Lobby not found' });
+            return;
+        }
+        
+        // Check if player was in this lobby by name
+        let existingPlayer = null;
+        for (const [id, player] of lobby.players) {
+            if (player.name === playerName) {
+                existingPlayer = { id, player };
+                break;
+            }
+        }
+        
+        // Add player to lobby (either rejoin or new join)
+        const isRejoining = existingPlayer !== null;
+        const wasHost = data.wasHost && lobby.hostId === existingPlayer?.id;
+        
+        if (existingPlayer) {
+            // Remove old player entry
+            lobby.players.delete(existingPlayer.id);
+            lobby.scores.delete(existingPlayer.id);
+            
+            // Update references if this was the sketcher
+            if (lobby.currentSketcherId === existingPlayer.id) {
+                lobby.currentSketcherId = socket.id;
+            }
+            
+            // Preserve score
+            lobby.players.set(socket.id, {
+                id: socket.id,
+                name: playerName,
+                score: existingPlayer.player.score,
+                hasGuessed: existingPlayer.player.hasGuessed
+            });
+            lobby.scores.set(socket.id, existingPlayer.player.score);
+            
+            // Transfer host if necessary
+            if (wasHost) {
+                lobby.hostId = socket.id;
+            }
+        } else {
+            // New player joining an existing game
+            if (lobby.gameState !== 'waiting') {
+                socket.emit('rejoinFailed', { message: 'Game already in progress' });
+                return;
+            }
+            
+            lobby.players.set(socket.id, {
+                id: socket.id,
+                name: playerName,
+                score: 0,
+                hasGuessed: false
+            });
+            lobby.scores.set(socket.id, 0);
+        }
+        
+        socket.join(data.lobbyId);
+        socket.lobbyId = data.lobbyId;
+        socket.playerName = playerName;
+        socket.isHost = lobby.hostId === socket.id;
+        
+        // Send appropriate response based on game state
+        socket.emit('rejoinSuccess', {
+            lobbyId: data.lobbyId,
+            players: Array.from(lobby.players.values()),
+            isHost: socket.isHost,
+            gameState: lobby.gameState,
+            currentRound: lobby.currentRound,
+            totalRounds: lobby.totalRounds,
+            isSketcher: lobby.currentSketcherId === socket.id,
+            currentTopic: lobby.currentSketcherId === socket.id ? lobby.currentTopic : null,
+            wordHint: lobby.currentTopic ? lobby.currentTopic.split('').map(char => char === ' ' ? ' ' : '_').join('') : null,
+            drawingData: lobby.drawingData,
+            drawTime: lobby.drawTime
+        });
+        
+        // Notify other players
+        io.to(data.lobbyId).emit('playerJoined', {
+            players: Array.from(lobby.players.values())
+        });
+    });
+    
+    socket.on('disconnect', () => {
+        console.log('Client disconnected:', socket.id);
+        
+        if (socket.lobbyId) {
+            const lobby = lobbies.get(socket.lobbyId);
+            if (lobby) {
+                // Don't immediately remove the player - keep them for potential reconnection
+                // But mark them as disconnected (we'll clean up via a timeout in production)
+                const player = lobby.players.get(socket.id);
+                if (player) {
+                    player.disconnected = true;
+                    player.disconnectedAt = Date.now();
+                }
+                
+                // For now, still emit player left for immediate feedback
+                // The player can rejoin if they reconnect quickly
+                io.to(socket.lobbyId).emit('playerDisconnected', {
+                    playerId: socket.id,
+                    playerName: socket.playerName,
+                    players: Array.from(lobby.players.values())
+                });
+                
+                // Set a timeout to fully remove player if they don't reconnect
+                setTimeout(() => {
+                    const currentLobby = lobbies.get(socket.lobbyId);
+                    if (currentLobby) {
+                        const currentPlayer = currentLobby.players.get(socket.id);
+                        if (currentPlayer && currentPlayer.disconnected) {
+                            currentLobby.players.delete(socket.id);
+                            
+                            if (currentLobby.players.size === 0) {
+                                if (currentLobby.roundTimer) {
+                                    clearTimeout(currentLobby.roundTimer);
+                                }
+                                lobbies.delete(socket.lobbyId);
+                            } else {
+                                io.to(socket.lobbyId).emit('playerLeft', {
+                                    players: Array.from(currentLobby.players.values())
+                                });
+                                
+                                // If sketcher left during game, end round
+                                if (currentLobby.currentSketcherId === socket.id && 
+                                    (currentLobby.gameState === 'choosing' || currentLobby.gameState === 'drawing')) {
+                                    endRound(currentLobby);
+                                }
+                            }
+                        }
+                    }
+                }, 30000); // 30 second timeout for reconnection
             }
         }
     });

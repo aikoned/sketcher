@@ -6,6 +6,7 @@ const lobbyScreen = document.getElementById('lobbyScreen');
 const topicSelectionScreen = document.getElementById('topicSelectionScreen');
 const gameScreen = document.getElementById('gameScreen');
 const roundEndScreen = document.getElementById('roundEndScreen');
+const gameEndScreen = document.getElementById('gameEndScreen');
 
 const playerNameInput = document.getElementById('playerNameInput');
 const createLobbyBtn = document.getElementById('createLobbyBtn');
@@ -21,6 +22,7 @@ const waitingMessage = document.getElementById('waitingMessage');
 const lobbySettings = document.getElementById('lobbySettings');
 const roundsInput = document.getElementById('roundsInput');
 const drawTimeInput = document.getElementById('drawTimeInput');
+const leaveLobbyBtn = document.getElementById('leaveLobbyBtn');
 
 const topicChoices = document.getElementById('topicChoices');
 const drawingCanvas = document.getElementById('drawingCanvas');
@@ -33,6 +35,10 @@ const brushSizeValue = document.getElementById('brushSizeValue');
 const clearCanvasBtn = document.getElementById('clearCanvasBtn');
 const eraserBtn = document.getElementById('eraserBtn');
 const penBtn = document.getElementById('penBtn');
+const fillBtn = document.getElementById('fillBtn');
+const undoBtn = document.getElementById('undoBtn');
+const shapeSelect = document.getElementById('shapeSelect');
+const recentColorsContainer = document.getElementById('recentColors');
 
 const guessInput = document.getElementById('guessInput');
 const guessField = document.getElementById('guessField');
@@ -50,6 +56,17 @@ const revealedTopic = document.getElementById('revealedTopic');
 const finalScoresList = document.getElementById('finalScoresList');
 const newRoundBtn = document.getElementById('newRoundBtn');
 
+// Custom words elements
+const customWordsInput = document.getElementById('customWordsInput');
+const useCustomWordsOnly = document.getElementById('useCustomWordsOnly');
+const saveCustomWordsBtn = document.getElementById('saveCustomWordsBtn');
+
+// Podium elements
+const podiumFirst = document.getElementById('podiumFirst');
+const podiumSecond = document.getElementById('podiumSecond');
+const podiumThird = document.getElementById('podiumThird');
+const backToLobbyBtn = document.getElementById('backToLobbyBtn');
+
 const errorMessage = document.getElementById('errorMessage');
 
 // Game state
@@ -60,12 +77,20 @@ let isHost = false;
 let isSketcher = false;
 let isDrawing = false;
 let isErasing = false;
+let isFilling = false;
+let currentTool = 'pen'; // pen, eraser, fill, shape
+let currentShape = 'none'; // none, rectangle, circle, line
+let shapeStartX = 0;
+let shapeStartY = 0;
 let lastX = 0;
 let lastY = 0;
 let timerInterval = null;
 let currentRound = 1;
 let totalRounds = 3;
 let currentPlayers = [];
+let drawingHistory = []; // For undo functionality
+let recentColors = []; // Track recent colors used
+const MAX_RECENT_COLORS = 8;
 
 // Event Listeners
 createLobbyBtn.addEventListener('click', () => {
@@ -75,6 +100,8 @@ createLobbyBtn.addEventListener('click', () => {
         return;
     }
     myPlayerName = name;
+    // Save to session storage for reconnection
+    sessionStorage.setItem('playerName', name);
     socket.emit('createLobby', { playerName: name });
 });
 
@@ -92,6 +119,9 @@ joinBtn.addEventListener('click', () => {
     }
     
     myPlayerName = name;
+    // Save to session storage for reconnection
+    sessionStorage.setItem('playerName', name);
+    sessionStorage.setItem('lobbyId', lobbyId);
     socket.emit('joinLobby', { playerName: name, lobbyId: lobbyId });
 });
 
@@ -103,20 +133,85 @@ startGameBtn.addEventListener('click', () => {
 
 clearCanvasBtn.addEventListener('click', () => {
     ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    drawingHistory = [];
     socket.emit('draw', { type: 'clear' });
 });
 
 eraserBtn.addEventListener('click', () => {
-    isErasing = true;
-    eraserBtn.classList.add('active-tool');
-    penBtn.classList.remove('active-tool');
+    setTool('eraser');
 });
 
 penBtn.addEventListener('click', () => {
-    isErasing = false;
-    penBtn.classList.add('active-tool');
-    eraserBtn.classList.remove('active-tool');
+    setTool('pen');
 });
+
+if (fillBtn) {
+    fillBtn.addEventListener('click', () => {
+        setTool('fill');
+    });
+}
+
+if (undoBtn) {
+    undoBtn.addEventListener('click', () => {
+        if (drawingHistory.length > 0 && isSketcher) {
+            drawingHistory.pop();
+            redrawCanvas();
+            socket.emit('draw', { type: 'undo' });
+        }
+    });
+}
+
+if (shapeSelect) {
+    shapeSelect.addEventListener('change', (e) => {
+        currentShape = e.target.value;
+        if (currentShape !== 'none') {
+            setTool('shape');
+        } else {
+            setTool('pen');
+        }
+    });
+}
+
+// Leave lobby button
+if (leaveLobbyBtn) {
+    leaveLobbyBtn.addEventListener('click', () => {
+        if (confirm('Are you sure you want to leave the lobby?')) {
+            socket.emit('leaveLobby');
+        }
+    });
+}
+
+// Custom words
+if (saveCustomWordsBtn) {
+    saveCustomWordsBtn.addEventListener('click', () => {
+        const wordsText = customWordsInput.value;
+        const words = wordsText.split('\n')
+            .map(w => w.trim())
+            .filter(w => w.length > 0);
+        
+        socket.emit('updateCustomWords', {
+            words: words,
+            useCustomWordsOnly: useCustomWordsOnly.checked
+        });
+    });
+}
+
+// Back to lobby from game end screen
+if (backToLobbyBtn) {
+    backToLobbyBtn.addEventListener('click', () => {
+        showScreen(lobbyScreen);
+        // Update host controls visibility
+        if (isHost) {
+            startGameBtn.classList.remove('hidden');
+            lobbySettings.classList.remove('hidden');
+            waitingMessage.classList.add('hidden');
+        } else {
+            startGameBtn.classList.add('hidden');
+            lobbySettings.classList.add('hidden');
+            waitingMessage.classList.remove('hidden');
+        }
+    });
+}
 
 submitGuessBtn.addEventListener('click', submitGuess);
 guessField.addEventListener('keypress', (e) => {
@@ -149,9 +244,65 @@ colorPicker.addEventListener('input', () => {
     colorButtons.forEach(btn => btn.classList.remove('active'));
 });
 
+// Tool helper functions
+function setTool(tool) {
+    currentTool = tool;
+    isErasing = tool === 'eraser';
+    isFilling = tool === 'fill';
+    
+    // Update button states
+    penBtn.classList.toggle('active-tool', tool === 'pen');
+    eraserBtn.classList.toggle('active-tool', tool === 'eraser');
+    if (fillBtn) fillBtn.classList.toggle('active-tool', tool === 'fill');
+    
+    // Reset shape selection if switching to non-shape tool
+    if (tool !== 'shape' && shapeSelect) {
+        shapeSelect.value = 'none';
+        currentShape = 'none';
+    }
+}
+
 function updateActiveColorButton(activeBtn) {
     colorButtons.forEach(btn => btn.classList.remove('active'));
     activeBtn.classList.add('active');
+}
+
+function addRecentColor(color) {
+    if (color === '#FFFFFF') return; // Don't track white/eraser
+    
+    // Remove if already exists
+    const existingIndex = recentColors.indexOf(color);
+    if (existingIndex !== -1) {
+        recentColors.splice(existingIndex, 1);
+    }
+    
+    // Add to front
+    recentColors.unshift(color);
+    
+    // Limit size
+    if (recentColors.length > MAX_RECENT_COLORS) {
+        recentColors.pop();
+    }
+    
+    updateRecentColorsDisplay();
+}
+
+function updateRecentColorsDisplay() {
+    if (!recentColorsContainer) return;
+    
+    recentColorsContainer.innerHTML = '';
+    recentColors.forEach(color => {
+        const btn = document.createElement('button');
+        btn.className = 'color-btn recent-color-btn';
+        btn.style.backgroundColor = color;
+        btn.dataset.color = color;
+        btn.setAttribute('aria-label', `Recent color ${color}`);
+        btn.addEventListener('click', () => {
+            colorPicker.value = color;
+            colorButtons.forEach(b => b.classList.remove('active'));
+        });
+        recentColorsContainer.appendChild(btn);
+    });
 }
 
 brushSize.addEventListener('input', (e) => {
@@ -205,10 +356,25 @@ function getCanvasCoordinates(e) {
 function startDrawing(e) {
     if (!isSketcher) return;
     
-    isDrawing = true;
     const coords = getCanvasCoordinates(e);
+    
+    // Handle fill tool
+    if (currentTool === 'fill') {
+        const color = colorPicker.value;
+        floodFill(Math.floor(coords.x), Math.floor(coords.y), color);
+        addRecentColor(color);
+        return;
+    }
+    
+    isDrawing = true;
     lastX = coords.x;
     lastY = coords.y;
+    
+    // For shapes, save the start position
+    if (currentTool === 'shape' && currentShape !== 'none') {
+        shapeStartX = coords.x;
+        shapeStartY = coords.y;
+    }
 }
 
 function draw(e) {
@@ -218,13 +384,16 @@ function draw(e) {
     const x = coords.x;
     const y = coords.y;
     
+    // For shape tool, don't draw while dragging (will preview later)
+    if (currentTool === 'shape' && currentShape !== 'none') {
+        return;
+    }
+    
     const color = isErasing ? '#FFFFFF' : colorPicker.value;
     const size = parseInt(brushSize.value, 10);
     const effectiveSize = isErasing ? Math.min(size * 2, 20) : size;
     
-    drawLine(lastX, lastY, x, y, color, effectiveSize);
-    
-    socket.emit('draw', {
+    const lineData = {
         type: 'line',
         x1: lastX,
         y1: lastY,
@@ -232,13 +401,50 @@ function draw(e) {
         y2: y,
         color: color,
         size: effectiveSize
-    });
+    };
+    
+    drawLine(lastX, lastY, x, y, color, effectiveSize);
+    drawingHistory.push(lineData);
+    
+    socket.emit('draw', lineData);
+    
+    if (!isErasing) {
+        addRecentColor(color);
+    }
     
     lastX = x;
     lastY = y;
 }
 
-function stopDrawing() {
+function stopDrawing(e) {
+    if (!isDrawing || !isSketcher) {
+        isDrawing = false;
+        return;
+    }
+    
+    // Handle shape completion
+    if (currentTool === 'shape' && currentShape !== 'none' && e) {
+        const coords = getCanvasCoordinates(e);
+        const color = colorPicker.value;
+        const size = parseInt(brushSize.value, 10);
+        
+        const shapeData = {
+            type: 'shape',
+            shapeType: currentShape,
+            x1: shapeStartX,
+            y1: shapeStartY,
+            x2: coords.x,
+            y2: coords.y,
+            color: color,
+            size: size
+        };
+        
+        drawShape(currentShape, shapeStartX, shapeStartY, coords.x, coords.y, color, size);
+        drawingHistory.push(shapeData);
+        socket.emit('draw', shapeData);
+        addRecentColor(color);
+    }
+    
     isDrawing = false;
 }
 
@@ -250,6 +456,129 @@ function drawLine(x1, y1, x2, y2, color, size) {
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.stroke();
+}
+
+function drawShape(shapeType, x1, y1, x2, y2, color, size) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = size;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    
+    switch (shapeType) {
+        case 'rectangle':
+            ctx.rect(x1, y1, x2 - x1, y2 - y1);
+            ctx.stroke();
+            break;
+        case 'circle':
+            const centerX = (x1 + x2) / 2;
+            const centerY = (y1 + y2) / 2;
+            const radiusX = Math.abs(x2 - x1) / 2;
+            const radiusY = Math.abs(y2 - y1) / 2;
+            ctx.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, 2 * Math.PI);
+            ctx.stroke();
+            break;
+        case 'line':
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.stroke();
+            break;
+    }
+}
+
+// Flood fill algorithm
+function floodFill(startX, startY, fillColor) {
+    const imageData = ctx.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
+    const data = imageData.data;
+    const width = drawingCanvas.width;
+    const height = drawingCanvas.height;
+    
+    // Convert hex color to RGB
+    const fillRGB = hexToRgb(fillColor);
+    if (!fillRGB) return;
+    
+    // Get target color at start position
+    const startIdx = (startY * width + startX) * 4;
+    const targetR = data[startIdx];
+    const targetG = data[startIdx + 1];
+    const targetB = data[startIdx + 2];
+    
+    // Don't fill if target is same as fill color
+    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b) {
+        return;
+    }
+    
+    const stack = [[startX, startY]];
+    const visited = new Set();
+    
+    while (stack.length > 0) {
+        const [x, y] = stack.pop();
+        const key = `${x},${y}`;
+        
+        if (x < 0 || x >= width || y < 0 || y >= height || visited.has(key)) {
+            continue;
+        }
+        
+        const idx = (y * width + x) * 4;
+        
+        // Check if this pixel matches target color (with tolerance)
+        if (!colorsMatch(data[idx], data[idx + 1], data[idx + 2], targetR, targetG, targetB)) {
+            continue;
+        }
+        
+        visited.add(key);
+        
+        // Fill this pixel
+        data[idx] = fillRGB.r;
+        data[idx + 1] = fillRGB.g;
+        data[idx + 2] = fillRGB.b;
+        data[idx + 3] = 255;
+        
+        // Add neighbors
+        stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+    
+    ctx.putImageData(imageData, 0, 0);
+    
+    // Store fill action
+    const fillData = {
+        type: 'fill',
+        x: startX,
+        y: startY,
+        color: fillColor
+    };
+    drawingHistory.push(fillData);
+    socket.emit('draw', fillData);
+}
+
+function hexToRgb(hex) {
+    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+    return result ? {
+        r: parseInt(result[1], 16),
+        g: parseInt(result[2], 16),
+        b: parseInt(result[3], 16)
+    } : null;
+}
+
+function colorsMatch(r1, g1, b1, r2, g2, b2, tolerance = 32) {
+    return Math.abs(r1 - r2) <= tolerance &&
+           Math.abs(g1 - g2) <= tolerance &&
+           Math.abs(b1 - b2) <= tolerance;
+}
+
+function redrawCanvas() {
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    
+    for (const action of drawingHistory) {
+        if (action.type === 'line') {
+            drawLine(action.x1, action.y1, action.x2, action.y2, action.color, action.size);
+        } else if (action.type === 'shape') {
+            drawShape(action.shapeType, action.x1, action.y1, action.x2, action.y2, action.color, action.size);
+        } else if (action.type === 'fill') {
+            // For fill, we need to replay from beginning up to this point
+            // This is complex, so we'll skip for now in redraw
+            // The fill will be reapplied visually but may not be exact
+        }
+    }
 }
 
 function submitGuess() {
@@ -274,6 +603,7 @@ function showScreen(screen) {
     topicSelectionScreen.classList.add('hidden');
     gameScreen.classList.add('hidden');
     roundEndScreen.classList.add('hidden');
+    if (gameEndScreen) gameEndScreen.classList.add('hidden');
     
     screen.classList.remove('hidden');
 }
@@ -347,6 +677,19 @@ function updatePlayersScores(players) {
 // Socket event handlers
 socket.on('connect', () => {
     myPlayerId = socket.id;
+    
+    // Try to rejoin if we have session data
+    const savedLobbyId = sessionStorage.getItem('lobbyId');
+    const savedPlayerName = sessionStorage.getItem('playerName');
+    const savedIsHost = sessionStorage.getItem('isHost') === 'true';
+    
+    if (savedLobbyId && savedPlayerName) {
+        socket.emit('rejoinLobby', {
+            lobbyId: savedLobbyId,
+            playerName: savedPlayerName,
+            wasHost: savedIsHost
+        });
+    }
 });
 
 socket.on('lobbyCreated', (data) => {
@@ -358,6 +701,10 @@ socket.on('lobbyCreated', (data) => {
     startGameBtn.classList.remove('hidden');
     lobbySettings.classList.remove('hidden');
     waitingMessage.classList.add('hidden');
+    
+    // Save session data
+    sessionStorage.setItem('lobbyId', currentLobbyId);
+    sessionStorage.setItem('isHost', 'true');
 });
 
 socket.on('lobbyJoined', (data) => {
@@ -368,6 +715,10 @@ socket.on('lobbyJoined', (data) => {
     startGameBtn.classList.add('hidden');
     lobbySettings.classList.add('hidden');
     waitingMessage.classList.remove('hidden');
+    
+    // Save session data
+    sessionStorage.setItem('lobbyId', currentLobbyId);
+    sessionStorage.setItem('isHost', 'false');
 });
 
 socket.on('playerJoined', (data) => {
@@ -396,10 +747,11 @@ socket.on('roundStarted', (data) => {
     roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
     stopTimer();
     
-    // Reset eraser state for new round
-    isErasing = false;
-    penBtn.classList.add('active-tool');
-    eraserBtn.classList.remove('active-tool');
+    // Reset drawing tools for new round
+    setTool('pen');
+    drawingHistory = [];
+    if (shapeSelect) shapeSelect.value = 'none';
+    currentShape = 'none';
     
     if (isSketcher) {
         showScreen(topicSelectionScreen);
@@ -435,6 +787,7 @@ socket.on('topicChoices', (data) => {
             topicInfo.innerHTML = `<strong>Draw: ${topic}</strong>`;
             gameMessages.innerHTML = '';
             ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+            drawingHistory = [];
             
             // Display current scores for sketcher
             updatePlayersScores(currentPlayers);
@@ -462,7 +815,10 @@ socket.on('topicSelected', (data) => {
             data.drawingData.forEach(stroke => {
                 if (stroke.type === 'line') {
                     drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+                } else if (stroke.type === 'shape') {
+                    drawShape(stroke.shapeType, stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
                 }
+                // Note: fill operations are complex to replay, skipping for now
             });
         }
         
@@ -481,10 +837,73 @@ socket.on('topicSelected', (data) => {
 socket.on('drawing', (data) => {
     if (data.type === 'clear') {
         ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        drawingHistory = [];
     } else if (data.type === 'line') {
         drawLine(data.x1, data.y1, data.x2, data.y2, data.color, data.size);
+        drawingHistory.push(data);
+    } else if (data.type === 'shape') {
+        drawShape(data.shapeType, data.x1, data.y1, data.x2, data.y2, data.color, data.size);
+        drawingHistory.push(data);
+    } else if (data.type === 'fill') {
+        // Replay fill - need to apply it to the canvas
+        performFillFromRemote(data.x, data.y, data.color);
+        drawingHistory.push(data);
+    } else if (data.type === 'undo') {
+        if (drawingHistory.length > 0) {
+            drawingHistory.pop();
+            redrawCanvas();
+        }
     }
 });
+
+// Helper function for remote fill operations
+function performFillFromRemote(startX, startY, fillColor) {
+    const imageData = ctx.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
+    const data = imageData.data;
+    const width = drawingCanvas.width;
+    const height = drawingCanvas.height;
+    
+    const fillRGB = hexToRgb(fillColor);
+    if (!fillRGB) return;
+    
+    const startIdx = (startY * width + startX) * 4;
+    const targetR = data[startIdx];
+    const targetG = data[startIdx + 1];
+    const targetB = data[startIdx + 2];
+    
+    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b) {
+        return;
+    }
+    
+    const stack = [[startX, startY]];
+    const visited = new Set();
+    
+    while (stack.length > 0) {
+        const [x, y] = stack.pop();
+        const key = `${x},${y}`;
+        
+        if (x < 0 || x >= width || y < 0 || y >= height || visited.has(key)) {
+            continue;
+        }
+        
+        const idx = (y * width + x) * 4;
+        
+        if (!colorsMatch(data[idx], data[idx + 1], data[idx + 2], targetR, targetG, targetB)) {
+            continue;
+        }
+        
+        visited.add(key);
+        
+        data[idx] = fillRGB.r;
+        data[idx + 1] = fillRGB.g;
+        data[idx + 2] = fillRGB.b;
+        data[idx + 3] = 255;
+        
+        stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+    
+    ctx.putImageData(imageData, 0, 0);
+}
 
 socket.on('correctGuess', (data) => {
     addGameMessage(`${data.playerName} guessed correctly! (+${data.points} pts)`, 'correct');
@@ -509,30 +928,63 @@ socket.on('wrongGuess', () => {
 
 socket.on('roundEnded', (data) => {
     stopTimer();
-    revealedTopic.textContent = data.topic;
-    finalScoresList.innerHTML = '';
-    data.scores.forEach((player, index) => {
-        const li = document.createElement('li');
-        li.textContent = `${index + 1}. ${player.name}: ${player.score} pts`;
-        finalScoresList.appendChild(li);
-    });
-    showScreen(roundEndScreen);
     
-    // Hide end game button when round ends
-    endGameBtn.classList.add('hidden');
-    
-    // Show appropriate button text and visibility based on game state
-    if (isHost) {
-        newRoundBtn.classList.remove('hidden');
-        if (data.gameEnded) {
-            newRoundBtn.textContent = 'Play Again';
-        } else {
-            newRoundBtn.textContent = 'Start Next Round';
-        }
+    // Check if the game has ended - show podium screen
+    if (data.gameEnded && gameEndScreen) {
+        showGameEndScreen(data);
     } else {
-        newRoundBtn.classList.add('hidden');
+        // Regular round end screen
+        revealedTopic.textContent = data.topic;
+        finalScoresList.innerHTML = '';
+        data.scores.forEach((player, index) => {
+            const li = document.createElement('li');
+            li.textContent = `${index + 1}. ${player.name}: ${player.score} pts`;
+            finalScoresList.appendChild(li);
+        });
+        showScreen(roundEndScreen);
+        
+        // Hide end game button when round ends
+        endGameBtn.classList.add('hidden');
+        
+        // Show appropriate button text and visibility based on game state
+        if (isHost) {
+            newRoundBtn.classList.remove('hidden');
+            newRoundBtn.textContent = 'Start Next Round';
+        } else {
+            newRoundBtn.classList.add('hidden');
+        }
     }
 });
+
+function showGameEndScreen(data) {
+    // Update podium
+    if (podiumFirst && data.scores.length >= 1) {
+        podiumFirst.innerHTML = `<div class="podium-rank">🥇</div><div class="podium-name">${data.scores[0].name}</div><div class="podium-score">${data.scores[0].score} pts</div>`;
+    }
+    if (podiumSecond && data.scores.length >= 2) {
+        podiumSecond.innerHTML = `<div class="podium-rank">🥈</div><div class="podium-name">${data.scores[1].name}</div><div class="podium-score">${data.scores[1].score} pts</div>`;
+    }
+    if (podiumThird && data.scores.length >= 3) {
+        podiumThird.innerHTML = `<div class="podium-rank">🥉</div><div class="podium-name">${data.scores[2].name}</div><div class="podium-score">${data.scores[2].score} pts</div>`;
+    }
+    
+    // Update the revealed topic in game end screen too
+    const gameEndTopic = document.getElementById('gameEndTopic');
+    if (gameEndTopic) {
+        gameEndTopic.textContent = data.topic;
+    }
+    
+    showScreen(gameEndScreen);
+    
+    // Show back to lobby button for host
+    if (backToLobbyBtn) {
+        if (isHost) {
+            backToLobbyBtn.classList.remove('hidden');
+        } else {
+            backToLobbyBtn.classList.add('hidden');
+        }
+    }
+}
 
 socket.on('error', (data) => {
     showError(data.message);
@@ -540,9 +992,141 @@ socket.on('error', (data) => {
 
 socket.on('disconnect', () => {
     stopTimer();
-    showError('Disconnected from server. Please refresh the page.');
+    showError('Disconnected from server. Trying to reconnect...');
 });
 
 socket.on('connect_error', () => {
     showError('Failed to connect to server. Please check your connection.');
+});
+
+// Reconnection handlers
+socket.on('rejoinSuccess', (data) => {
+    currentLobbyId = data.lobbyId;
+    isHost = data.isHost;
+    myPlayerName = sessionStorage.getItem('playerName');
+    
+    lobbyIdDisplay.textContent = currentLobbyId;
+    updatePlayersList(data.players);
+    
+    // Restore to appropriate screen based on game state
+    if (data.gameState === 'waiting') {
+        showScreen(lobbyScreen);
+        if (isHost) {
+            startGameBtn.classList.remove('hidden');
+            lobbySettings.classList.remove('hidden');
+            waitingMessage.classList.add('hidden');
+        } else {
+            startGameBtn.classList.add('hidden');
+            lobbySettings.classList.add('hidden');
+            waitingMessage.classList.remove('hidden');
+        }
+    } else if (data.gameState === 'choosing') {
+        isSketcher = data.isSketcher;
+        currentRound = data.currentRound || 1;
+        totalRounds = data.totalRounds || 3;
+        currentPlayers = data.players;
+        
+        if (isSketcher) {
+            showScreen(topicSelectionScreen);
+        } else {
+            showScreen(gameScreen);
+            drawingTools.classList.add('hidden');
+            guessInput.classList.remove('hidden');
+            currentSketcherInfo.textContent = 'Waiting for sketcher to choose a topic...';
+            topicInfo.textContent = '';
+            roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
+        }
+    } else if (data.gameState === 'drawing') {
+        isSketcher = data.isSketcher;
+        currentRound = data.currentRound || 1;
+        totalRounds = data.totalRounds || 3;
+        currentPlayers = data.players;
+        
+        showScreen(gameScreen);
+        roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
+        updatePlayersScores(data.players);
+        
+        // Clear and redraw canvas
+        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        if (data.drawingData && data.drawingData.length > 0) {
+            data.drawingData.forEach(stroke => {
+                if (stroke.type === 'line') {
+                    drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+                } else if (stroke.type === 'shape') {
+                    drawShape(stroke.shapeType, stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+                }
+            });
+            drawingHistory = [...data.drawingData];
+        }
+        
+        if (isSketcher) {
+            drawingTools.classList.remove('hidden');
+            guessInput.classList.add('hidden');
+            currentSketcherInfo.textContent = 'You are the sketcher!';
+            topicInfo.innerHTML = `<strong>Draw: ${data.currentTopic}</strong>`;
+        } else {
+            drawingTools.classList.add('hidden');
+            guessInput.classList.remove('hidden');
+            currentSketcherInfo.textContent = 'Sketcher is drawing...';
+            topicInfo.innerHTML = `<span class="word-hint">${data.wordHint}</span>`;
+            guessField.disabled = false;
+            submitGuessBtn.disabled = false;
+        }
+        
+        if (isHost) {
+            endGameBtn.classList.remove('hidden');
+        }
+    } else if (data.gameState === 'finished') {
+        showScreen(lobbyScreen);
+        if (isHost) {
+            startGameBtn.classList.remove('hidden');
+            lobbySettings.classList.remove('hidden');
+            waitingMessage.classList.add('hidden');
+        } else {
+            startGameBtn.classList.add('hidden');
+            lobbySettings.classList.add('hidden');
+            waitingMessage.classList.remove('hidden');
+        }
+    }
+    
+    addGameMessage('Successfully reconnected to the game!', 'info');
+});
+
+socket.on('rejoinFailed', (data) => {
+    // Clear session storage since lobby doesn't exist
+    sessionStorage.removeItem('lobbyId');
+    sessionStorage.removeItem('isHost');
+    showScreen(welcomeScreen);
+});
+
+socket.on('leftLobby', () => {
+    // Clear session storage
+    sessionStorage.removeItem('lobbyId');
+    sessionStorage.removeItem('isHost');
+    currentLobbyId = null;
+    isHost = false;
+    showScreen(welcomeScreen);
+});
+
+socket.on('becameHost', () => {
+    isHost = true;
+    sessionStorage.setItem('isHost', 'true');
+    
+    // Show host controls
+    startGameBtn.classList.remove('hidden');
+    lobbySettings.classList.remove('hidden');
+    waitingMessage.classList.add('hidden');
+    addGameMessage('You are now the host!', 'info');
+});
+
+socket.on('playerDisconnected', (data) => {
+    addGameMessage(`${data.playerName} disconnected`, 'info');
+    updatePlayersList(data.players);
+    if (!gameScreen.classList.contains('hidden')) {
+        updatePlayersScores(data.players);
+    }
+});
+
+socket.on('customWordsUpdated', (data) => {
+    addGameMessage(`Custom words updated! ${data.words.length} words saved.`, 'info');
 });

@@ -45,10 +45,22 @@
                     <label for="drawTimeInput">Draw Time (seconds):</label>
                     <input type="number" id="drawTimeInput" min="30" max="300" value="90" step="1">
                 </div>
+                
+                <!-- Custom Words Section -->
+                <div class="custom-words-section">
+                    <h4>Custom Words (Optional)</h4>
+                    <textarea id="customWordsInput" placeholder="Enter custom words, one per line..." rows="4"></textarea>
+                    <div class="setting-group">
+                        <label for="useCustomWordsOnly">Use only custom words:</label>
+                        <input type="checkbox" id="useCustomWordsOnly">
+                    </div>
+                    <button id="saveCustomWordsBtn" class="btn btn-secondary">Save Words</button>
+                </div>
             </div>
             
             <button id="startGameBtn" class="btn btn-primary">Start Game</button>
             <div id="waitingMessage" class="message">Waiting for host to start...</div>
+            <button id="leaveLobbyBtn" class="btn btn-danger leave-btn">Leave Lobby</button>
         </div>
 
         <!-- Topic Selection Screen (Sketcher Only) -->
@@ -96,16 +108,31 @@
                             </div>
                             <input type="color" id="colorPicker" value="#000000" title="Custom color">
                         </div>
+                        <div class="tool-group recent-colors-group">
+                            <label>Recent:</label>
+                            <div id="recentColors" class="recent-colors"></div>
+                        </div>
                         <div class="tool-group">
                             <label>Size:</label>
                             <input type="range" id="brushSize" min="1" max="20" value="3">
                             <span id="brushSizeValue">3</span>
                         </div>
-                        <div class="tool-group">
-                            <button id="eraserBtn" class="btn btn-secondary">🧹 Eraser</button>
-                            <button id="penBtn" class="btn btn-primary active-tool">✏️ Pen</button>
+                        <div class="tool-group tool-buttons">
+                            <button id="penBtn" class="btn btn-primary active-tool" title="Pen tool">✏️ Pen</button>
+                            <button id="eraserBtn" class="btn btn-secondary" title="Eraser tool">🧹 Eraser</button>
+                            <button id="fillBtn" class="btn btn-secondary" title="Fill bucket">🪣 Fill</button>
+                            <button id="undoBtn" class="btn btn-secondary" title="Undo last action">↩️ Undo</button>
                         </div>
-                        <button id="clearCanvasBtn" class="btn btn-secondary">Clear Canvas</button>
+                        <div class="tool-group">
+                            <label>Shape:</label>
+                            <select id="shapeSelect" class="shape-select">
+                                <option value="none">None (Freehand)</option>
+                                <option value="rectangle">Rectangle</option>
+                                <option value="circle">Circle/Ellipse</option>
+                                <option value="line">Straight Line</option>
+                            </select>
+                        </div>
+                        <button id="clearCanvasBtn" class="btn btn-secondary clear-btn">Clear Canvas</button>
                     </div>
                     
                     <canvas id="drawingCanvas" width="800" height="600"></canvas>
@@ -131,6 +158,22 @@
                 <ul id="finalScoresList"></ul>
             </div>
             <button id="newRoundBtn" class="btn btn-primary">Start New Round</button>
+        </div>
+
+        <!-- Game End Screen with Podium -->
+        <div id="gameEndScreen" class="screen hidden">
+            <h2>🎉 Game Over! 🎉</h2>
+            <div id="gameEndInfo">
+                <p>The final word was: <strong id="gameEndTopic"></strong></p>
+            </div>
+            <div class="podium-container">
+                <div class="podium">
+                    <div id="podiumSecond" class="podium-place second"></div>
+                    <div id="podiumFirst" class="podium-place first"></div>
+                    <div id="podiumThird" class="podium-place third"></div>
+                </div>
+            </div>
+            <button id="backToLobbyBtn" class="btn btn-primary">Back to Lobby</button>
         </div>
 
         <!-- Error Messages -->
