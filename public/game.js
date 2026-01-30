@@ -1,0 +1,381 @@
+const socket = io();
+
+// DOM Elements
+const welcomeScreen = document.getElementById('welcomeScreen');
+const lobbyScreen = document.getElementById('lobbyScreen');
+const topicSelectionScreen = document.getElementById('topicSelectionScreen');
+const gameScreen = document.getElementById('gameScreen');
+const roundEndScreen = document.getElementById('roundEndScreen');
+
+const playerNameInput = document.getElementById('playerNameInput');
+const createLobbyBtn = document.getElementById('createLobbyBtn');
+const joinLobbyBtn = document.getElementById('joinLobbyBtn');
+const joinLobbyForm = document.getElementById('joinLobbyForm');
+const lobbyIdInput = document.getElementById('lobbyIdInput');
+const joinBtn = document.getElementById('joinBtn');
+
+const lobbyIdDisplay = document.getElementById('lobbyIdDisplay');
+const playersListItems = document.getElementById('playersListItems');
+const startGameBtn = document.getElementById('startGameBtn');
+const waitingMessage = document.getElementById('waitingMessage');
+
+const topicChoices = document.getElementById('topicChoices');
+const drawingCanvas = document.getElementById('drawingCanvas');
+const ctx = drawingCanvas.getContext('2d');
+const drawingTools = document.getElementById('drawingTools');
+const colorPicker = document.getElementById('colorPicker');
+const brushSize = document.getElementById('brushSize');
+const brushSizeValue = document.getElementById('brushSizeValue');
+const clearCanvasBtn = document.getElementById('clearCanvasBtn');
+
+const guessInput = document.getElementById('guessInput');
+const guessField = document.getElementById('guessField');
+const submitGuessBtn = document.getElementById('submitGuessBtn');
+
+const currentSketcherInfo = document.getElementById('currentSketcherInfo');
+const topicInfo = document.getElementById('topicInfo');
+const playersScoresList = document.getElementById('playersScoresList');
+const gameMessages = document.getElementById('gameMessages');
+
+const revealedTopic = document.getElementById('revealedTopic');
+const finalScoresList = document.getElementById('finalScoresList');
+const newRoundBtn = document.getElementById('newRoundBtn');
+
+const errorMessage = document.getElementById('errorMessage');
+
+// Game state
+let myPlayerId = null;
+let myPlayerName = null;
+let currentLobbyId = null;
+let isHost = false;
+let isSketcher = false;
+let isDrawing = false;
+let lastX = 0;
+let lastY = 0;
+
+// Event Listeners
+createLobbyBtn.addEventListener('click', () => {
+    const name = playerNameInput.value.trim();
+    if (!name) {
+        showError('Please enter your name');
+        return;
+    }
+    myPlayerName = name;
+    socket.emit('createLobby', { playerName: name });
+});
+
+joinLobbyBtn.addEventListener('click', () => {
+    joinLobbyForm.classList.toggle('hidden');
+});
+
+joinBtn.addEventListener('click', () => {
+    const name = playerNameInput.value.trim();
+    const lobbyId = lobbyIdInput.value.trim().toUpperCase();
+    
+    if (!name || !lobbyId) {
+        showError('Please enter your name and lobby ID');
+        return;
+    }
+    
+    myPlayerName = name;
+    socket.emit('joinLobby', { playerName: name, lobbyId: lobbyId });
+});
+
+startGameBtn.addEventListener('click', () => {
+    socket.emit('startGame');
+});
+
+clearCanvasBtn.addEventListener('click', () => {
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    socket.emit('draw', { type: 'clear' });
+});
+
+submitGuessBtn.addEventListener('click', submitGuess);
+guessField.addEventListener('keypress', (e) => {
+    if (e.key === 'Enter') {
+        submitGuess();
+    }
+});
+
+newRoundBtn.addEventListener('click', () => {
+    socket.emit('startGame');
+});
+
+brushSize.addEventListener('input', (e) => {
+    brushSizeValue.textContent = e.target.value;
+});
+
+// Canvas drawing
+drawingCanvas.addEventListener('mousedown', startDrawing);
+drawingCanvas.addEventListener('mousemove', draw);
+drawingCanvas.addEventListener('mouseup', stopDrawing);
+drawingCanvas.addEventListener('mouseout', stopDrawing);
+
+// Touch support for mobile
+drawingCanvas.addEventListener('touchstart', (e) => {
+    e.preventDefault();
+    const touch = e.touches[0];
+    const mouseEvent = new MouseEvent('mousedown', {
+        clientX: touch.clientX,
+        clientY: touch.clientY
+    });
+    drawingCanvas.dispatchEvent(mouseEvent);
+});
+
+drawingCanvas.addEventListener('touchmove', (e) => {
+    e.preventDefault();
+    const touch = e.touches[0];
+    const mouseEvent = new MouseEvent('mousemove', {
+        clientX: touch.clientX,
+        clientY: touch.clientY
+    });
+    drawingCanvas.dispatchEvent(mouseEvent);
+});
+
+drawingCanvas.addEventListener('touchend', (e) => {
+    e.preventDefault();
+    const mouseEvent = new MouseEvent('mouseup', {});
+    drawingCanvas.dispatchEvent(mouseEvent);
+});
+
+function startDrawing(e) {
+    if (!isSketcher) return;
+    
+    isDrawing = true;
+    const rect = drawingCanvas.getBoundingClientRect();
+    lastX = e.clientX - rect.left;
+    lastY = e.clientY - rect.top;
+}
+
+function draw(e) {
+    if (!isDrawing || !isSketcher) return;
+    
+    const rect = drawingCanvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    
+    const color = colorPicker.value;
+    const size = brushSize.value;
+    
+    drawLine(lastX, lastY, x, y, color, size);
+    
+    socket.emit('draw', {
+        type: 'line',
+        x1: lastX,
+        y1: lastY,
+        x2: x,
+        y2: y,
+        color: color,
+        size: size
+    });
+    
+    lastX = x;
+    lastY = y;
+}
+
+function stopDrawing() {
+    isDrawing = false;
+}
+
+function drawLine(x1, y1, x2, y2, color, size) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = size;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+}
+
+function submitGuess() {
+    const guess = guessField.value.trim();
+    if (!guess) return;
+    
+    socket.emit('guess', { guess: guess });
+    guessField.value = '';
+}
+
+function showError(message) {
+    errorMessage.textContent = message;
+    errorMessage.classList.remove('hidden');
+    setTimeout(() => {
+        errorMessage.classList.add('hidden');
+    }, 3000);
+}
+
+function showScreen(screen) {
+    welcomeScreen.classList.add('hidden');
+    lobbyScreen.classList.add('hidden');
+    topicSelectionScreen.classList.add('hidden');
+    gameScreen.classList.add('hidden');
+    roundEndScreen.classList.add('hidden');
+    
+    screen.classList.remove('hidden');
+}
+
+function addGameMessage(message, type = 'info') {
+    const messageDiv = document.createElement('div');
+    messageDiv.className = `game-message ${type}`;
+    messageDiv.textContent = message;
+    gameMessages.appendChild(messageDiv);
+    
+    // Limit messages to prevent memory issues
+    while (gameMessages.children.length > 50) {
+        gameMessages.removeChild(gameMessages.firstChild);
+    }
+    
+    gameMessages.scrollTop = gameMessages.scrollHeight;
+}
+
+function updatePlayersList(players) {
+    playersListItems.innerHTML = '';
+    players.forEach(player => {
+        const li = document.createElement('li');
+        li.textContent = player.name;
+        playersListItems.appendChild(li);
+    });
+}
+
+function updatePlayersScores(players) {
+    playersScoresList.innerHTML = '';
+    players.sort((a, b) => b.score - a.score);
+    players.forEach(player => {
+        const li = document.createElement('li');
+        li.textContent = `${player.name}: ${player.score} pts`;
+        playersScoresList.appendChild(li);
+    });
+}
+
+// Socket event handlers
+socket.on('connect', () => {
+    myPlayerId = socket.id;
+});
+
+socket.on('lobbyCreated', (data) => {
+    currentLobbyId = data.lobbyId;
+    isHost = true;
+    lobbyIdDisplay.textContent = currentLobbyId;
+    updatePlayersList(data.players);
+    showScreen(lobbyScreen);
+    startGameBtn.classList.remove('hidden');
+    waitingMessage.classList.add('hidden');
+});
+
+socket.on('lobbyJoined', (data) => {
+    currentLobbyId = data.lobbyId;
+    lobbyIdDisplay.textContent = currentLobbyId;
+    updatePlayersList(data.players);
+    showScreen(lobbyScreen);
+    startGameBtn.classList.add('hidden');
+    waitingMessage.classList.remove('hidden');
+});
+
+socket.on('playerJoined', (data) => {
+    updatePlayersList(data.players);
+});
+
+socket.on('playerLeft', (data) => {
+    updatePlayersList(data.players);
+    // Only update scores if we're in game
+    if (!gameScreen.classList.contains('hidden')) {
+        updatePlayersScores(data.players);
+    }
+});
+
+socket.on('roundStarted', (data) => {
+    isSketcher = (data.sketcherId === myPlayerId);
+    
+    if (isSketcher) {
+        showScreen(topicSelectionScreen);
+    } else {
+        showScreen(gameScreen);
+        drawingTools.classList.add('hidden');
+        guessInput.classList.remove('hidden');
+        currentSketcherInfo.textContent = 'Waiting for sketcher to choose a topic...';
+        topicInfo.textContent = '';
+        gameMessages.innerHTML = '';
+    }
+});
+
+socket.on('topicChoices', (data) => {
+    topicChoices.innerHTML = '';
+    data.topics.forEach(topic => {
+        const div = document.createElement('div');
+        div.className = 'topic-choice';
+        div.textContent = topic;
+        div.addEventListener('click', () => {
+            socket.emit('selectTopic', { topic: topic });
+            showScreen(gameScreen);
+            drawingTools.classList.remove('hidden');
+            guessInput.classList.add('hidden');
+            currentSketcherInfo.textContent = 'You are the sketcher!';
+            topicInfo.innerHTML = `<strong>Draw: ${topic}</strong>`;
+            gameMessages.innerHTML = '';
+            ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        });
+        topicChoices.appendChild(div);
+    });
+});
+
+socket.on('topicSelected', (data) => {
+    if (!isSketcher) {
+        currentSketcherInfo.textContent = 'Sketcher is drawing...';
+        topicInfo.textContent = `Word length: ${data.topicLength} letters`;
+        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        // Re-enable guess input for new round
+        guessField.disabled = false;
+        submitGuessBtn.disabled = false;
+        guessField.placeholder = 'Type your guess here...';
+    }
+});
+
+socket.on('drawing', (data) => {
+    if (data.type === 'clear') {
+        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    } else if (data.type === 'line') {
+        drawLine(data.x1, data.y1, data.x2, data.y2, data.color, data.size);
+    }
+});
+
+socket.on('correctGuess', (data) => {
+    addGameMessage(`${data.playerName} guessed correctly! (+${data.points} pts)`, 'correct');
+    // Disable guess input if this player guessed correctly
+    if (data.playerName === myPlayerName) {
+        guessField.disabled = true;
+        submitGuessBtn.disabled = true;
+        guessField.placeholder = 'You guessed correctly!';
+    }
+});
+
+socket.on('wrongGuess', () => {
+    addGameMessage('Wrong guess, try again!', 'wrong');
+});
+
+socket.on('roundEnded', (data) => {
+    revealedTopic.textContent = data.topic;
+    finalScoresList.innerHTML = '';
+    data.scores.forEach((player, index) => {
+        const li = document.createElement('li');
+        li.textContent = `${index + 1}. ${player.name}: ${player.score} pts`;
+        finalScoresList.appendChild(li);
+    });
+    showScreen(roundEndScreen);
+    
+    if (isHost) {
+        newRoundBtn.classList.remove('hidden');
+    } else {
+        newRoundBtn.classList.add('hidden');
+    }
+});
+
+socket.on('error', (data) => {
+    showError(data.message);
+});
+
+socket.on('disconnect', () => {
+    showError('Disconnected from server. Please refresh the page.');
+});
+
+socket.on('connect_error', () => {
+    showError('Failed to connect to server. Please check your connection.');
+});

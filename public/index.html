@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sketcher - Drawing Guessing Game</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="app">
+        <!-- Welcome Screen -->
+        <div id="welcomeScreen" class="screen">
+            <h1>🎨 Sketcher</h1>
+            <p>A multiplayer drawing guessing game</p>
+            <div class="input-group">
+                <input type="text" id="playerNameInput" placeholder="Enter your name" maxlength="20">
+            </div>
+            <div class="button-group">
+                <button id="createLobbyBtn" class="btn btn-primary">Create Lobby</button>
+                <button id="joinLobbyBtn" class="btn btn-secondary">Join Lobby</button>
+            </div>
+            <div id="joinLobbyForm" class="hidden">
+                <div class="input-group">
+                    <input type="text" id="lobbyIdInput" placeholder="Enter Lobby ID" maxlength="6">
+                </div>
+                <button id="joinBtn" class="btn btn-primary">Join</button>
+            </div>
+        </div>
+
+        <!-- Lobby Screen -->
+        <div id="lobbyScreen" class="screen hidden">
+            <h2>Lobby: <span id="lobbyIdDisplay"></span></h2>
+            <div id="playersList">
+                <h3>Players:</h3>
+                <ul id="playersListItems"></ul>
+            </div>
+            <button id="startGameBtn" class="btn btn-primary">Start Game</button>
+            <div id="waitingMessage" class="message">Waiting for host to start...</div>
+        </div>
+
+        <!-- Topic Selection Screen (Sketcher Only) -->
+        <div id="topicSelectionScreen" class="screen hidden">
+            <h2>Choose a topic to draw:</h2>
+            <div id="topicChoices" class="topic-choices"></div>
+        </div>
+
+        <!-- Game Screen -->
+        <div id="gameScreen" class="screen hidden">
+            <div class="game-container">
+                <div class="game-sidebar">
+                    <div id="gameInfo">
+                        <h3>Game Info</h3>
+                        <div id="currentSketcherInfo"></div>
+                        <div id="topicInfo"></div>
+                    </div>
+                    <div id="playersScores">
+                        <h3>Players & Scores</h3>
+                        <ul id="playersScoresList"></ul>
+                    </div>
+                </div>
+                
+                <div class="game-main">
+                    <div id="drawingTools" class="drawing-tools hidden">
+                        <h3>Drawing Tools</h3>
+                        <div class="tool-group">
+                            <label>Color:</label>
+                            <input type="color" id="colorPicker" value="#000000">
+                        </div>
+                        <div class="tool-group">
+                            <label>Size:</label>
+                            <input type="range" id="brushSize" min="1" max="20" value="3">
+                            <span id="brushSizeValue">3</span>
+                        </div>
+                        <button id="clearCanvasBtn" class="btn btn-secondary">Clear Canvas</button>
+                    </div>
+                    
+                    <canvas id="drawingCanvas" width="800" height="600"></canvas>
+                    
+                    <div id="guessInput" class="guess-input hidden">
+                        <input type="text" id="guessField" placeholder="Type your guess here...">
+                        <button id="submitGuessBtn" class="btn btn-primary">Guess</button>
+                    </div>
+                    
+                    <div id="gameMessages" class="game-messages"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Round End Screen -->
+        <div id="roundEndScreen" class="screen hidden">
+            <h2>Round Ended!</h2>
+            <div id="roundEndInfo">
+                <p>The word was: <strong id="revealedTopic"></strong></p>
+            </div>
+            <div id="finalScores">
+                <h3>Scores:</h3>
+                <ul id="finalScoresList"></ul>
+            </div>
+            <button id="newRoundBtn" class="btn btn-primary">Start New Round</button>
+        </div>
+
+        <!-- Error Messages -->
+        <div id="errorMessage" class="error-message hidden"></div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script src="game.js"></script>
+</body>
+</html>

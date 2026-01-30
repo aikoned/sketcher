@@ -1,0 +1,321 @@
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 20px;
+}
+
+#app {
+    width: 100%;
+    max-width: 1200px;
+}
+
+.screen {
+    background: white;
+    border-radius: 20px;
+    padding: 40px;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+}
+
+.hidden {
+    display: none !important;
+}
+
+h1 {
+    font-size: 3em;
+    color: #667eea;
+    text-align: center;
+    margin-bottom: 10px;
+}
+
+h2 {
+    color: #333;
+    margin-bottom: 20px;
+    text-align: center;
+}
+
+h3 {
+    color: #555;
+    margin-bottom: 15px;
+}
+
+p {
+    text-align: center;
+    color: #666;
+    margin-bottom: 30px;
+}
+
+.input-group {
+    margin-bottom: 20px;
+}
+
+input[type="text"] {
+    width: 100%;
+    padding: 15px;
+    font-size: 16px;
+    border: 2px solid #ddd;
+    border-radius: 10px;
+    transition: border-color 0.3s;
+}
+
+input[type="text"]:focus {
+    outline: none;
+    border-color: #667eea;
+}
+
+.button-group {
+    display: flex;
+    gap: 10px;
+    justify-content: center;
+    margin-bottom: 20px;
+}
+
+.btn {
+    padding: 15px 30px;
+    font-size: 16px;
+    border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 5px 15px rgba(0, 0, 0, 0.2);
+}
+
+.btn-primary {
+    background: #667eea;
+    color: white;
+}
+
+.btn-secondary {
+    background: #888;
+    color: white;
+}
+
+#joinLobbyForm {
+    margin-top: 20px;
+    padding-top: 20px;
+    border-top: 1px solid #ddd;
+}
+
+#lobbyScreen {
+    text-align: center;
+}
+
+#playersList {
+    margin: 30px 0;
+}
+
+#playersListItems,
+#playersScoresList,
+#finalScoresList {
+    list-style: none;
+    padding: 0;
+}
+
+#playersListItems li,
+#playersScoresList li,
+#finalScoresList li {
+    padding: 10px;
+    margin: 5px 0;
+    background: #f5f5f5;
+    border-radius: 5px;
+}
+
+.message {
+    color: #666;
+    font-style: italic;
+    margin-top: 20px;
+}
+
+.topic-choices {
+    display: flex;
+    flex-direction: column;
+    gap: 15px;
+    margin-top: 30px;
+}
+
+.topic-choice {
+    padding: 20px;
+    background: #f5f5f5;
+    border: 3px solid #ddd;
+    border-radius: 10px;
+    cursor: pointer;
+    transition: all 0.3s;
+    font-size: 18px;
+}
+
+.topic-choice:hover {
+    background: #667eea;
+    color: white;
+    border-color: #667eea;
+    transform: scale(1.05);
+}
+
+.game-container {
+    display: flex;
+    gap: 20px;
+}
+
+.game-sidebar {
+    flex: 0 0 250px;
+}
+
+.game-main {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+#gameInfo,
+#playersScores {
+    background: #f5f5f5;
+    padding: 15px;
+    border-radius: 10px;
+    margin-bottom: 20px;
+}
+
+.drawing-tools {
+    background: #f5f5f5;
+    padding: 15px;
+    border-radius: 10px;
+}
+
+.tool-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.tool-group label {
+    font-weight: bold;
+    min-width: 50px;
+}
+
+#colorPicker {
+    width: 50px;
+    height: 35px;
+    border: none;
+    cursor: pointer;
+}
+
+#brushSize {
+    flex: 1;
+}
+
+#drawingCanvas {
+    width: 100%;
+    border: 3px solid #333;
+    border-radius: 10px;
+    background: white;
+    cursor: crosshair;
+}
+
+.guess-input {
+    display: flex;
+    gap: 10px;
+}
+
+.guess-input input {
+    flex: 1;
+}
+
+.game-messages {
+    min-height: 100px;
+    max-height: 200px;
+    overflow-y: auto;
+    background: #f5f5f5;
+    padding: 15px;
+    border-radius: 10px;
+}
+
+.game-message {
+    padding: 8px;
+    margin: 5px 0;
+    border-radius: 5px;
+    animation: slideIn 0.3s ease-out;
+}
+
+.game-message.correct {
+    background: #4caf50;
+    color: white;
+}
+
+.game-message.wrong {
+    background: #f44336;
+    color: white;
+}
+
+.game-message.info {
+    background: #2196f3;
+    color: white;
+}
+
+@keyframes slideIn {
+    from {
+        opacity: 0;
+        transform: translateX(-20px);
+    }
+    to {
+        opacity: 1;
+        transform: translateX(0);
+    }
+}
+
+#roundEndScreen {
+    text-align: center;
+}
+
+#roundEndInfo {
+    margin: 30px 0;
+    font-size: 1.2em;
+}
+
+#finalScores {
+    margin: 30px 0;
+}
+
+#finalScoresList li {
+    font-size: 1.1em;
+    padding: 15px;
+}
+
+.error-message {
+    position: fixed;
+    top: 20px;
+    right: 20px;
+    background: #f44336;
+    color: white;
+    padding: 15px 20px;
+    border-radius: 10px;
+    box-shadow: 0 5px 15px rgba(0, 0, 0, 0.3);
+    animation: slideIn 0.3s ease-out;
+}
+
+@media (max-width: 768px) {
+    .game-container {
+        flex-direction: column;
+    }
+    
+    .game-sidebar {
+        flex: 1;
+    }
+    
+    #drawingCanvas {
+        max-width: 100%;
+        height: auto;
+    }
+}
