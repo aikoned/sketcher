@@ -18,12 +18,16 @@ const lobbyIdDisplay = document.getElementById('lobbyIdDisplay');
 const playersListItems = document.getElementById('playersListItems');
 const startGameBtn = document.getElementById('startGameBtn');
 const waitingMessage = document.getElementById('waitingMessage');
+const lobbySettings = document.getElementById('lobbySettings');
+const roundsInput = document.getElementById('roundsInput');
+const drawTimeInput = document.getElementById('drawTimeInput');
 
 const topicChoices = document.getElementById('topicChoices');
 const drawingCanvas = document.getElementById('drawingCanvas');
 const ctx = drawingCanvas.getContext('2d');
 const drawingTools = document.getElementById('drawingTools');
 const colorPicker = document.getElementById('colorPicker');
+const colorButtons = document.querySelectorAll('.color-btn');
 const brushSize = document.getElementById('brushSize');
 const brushSizeValue = document.getElementById('brushSizeValue');
 const clearCanvasBtn = document.getElementById('clearCanvasBtn');
@@ -34,8 +38,11 @@ const submitGuessBtn = document.getElementById('submitGuessBtn');
 
 const currentSketcherInfo = document.getElementById('currentSketcherInfo');
 const topicInfo = document.getElementById('topicInfo');
+const roundInfo = document.getElementById('roundInfo');
+const timerDisplay = document.getElementById('timerDisplay');
 const playersScoresList = document.getElementById('playersScoresList');
 const gameMessages = document.getElementById('gameMessages');
+const endGameBtn = document.getElementById('endGameBtn');
 
 const revealedTopic = document.getElementById('revealedTopic');
 const finalScoresList = document.getElementById('finalScoresList');
@@ -52,6 +59,9 @@ let isSketcher = false;
 let isDrawing = false;
 let lastX = 0;
 let lastY = 0;
+let timerInterval = null;
+let currentRound = 1;
+let totalRounds = 3;
 
 // Event Listeners
 createLobbyBtn.addEventListener('click', () => {
@@ -82,7 +92,9 @@ joinBtn.addEventListener('click', () => {
 });
 
 startGameBtn.addEventListener('click', () => {
-    socket.emit('startGame');
+    const rounds = parseInt(roundsInput.value) || 3;
+    const drawTime = parseInt(drawTimeInput.value) || 90;
+    socket.emit('startGame', { rounds: rounds, drawTime: drawTime });
 });
 
 clearCanvasBtn.addEventListener('click', () => {
@@ -100,6 +112,31 @@ guessField.addEventListener('keypress', (e) => {
 newRoundBtn.addEventListener('click', () => {
     socket.emit('startGame');
 });
+
+endGameBtn.addEventListener('click', () => {
+    if (confirm('Are you sure you want to end the game early?')) {
+        socket.emit('endGame');
+    }
+});
+
+// Color preset buttons
+colorButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+        const color = btn.dataset.color;
+        colorPicker.value = color;
+        updateActiveColorButton(btn);
+    });
+});
+
+colorPicker.addEventListener('input', () => {
+    // Remove active state from preset buttons when using custom color
+    colorButtons.forEach(btn => btn.classList.remove('active'));
+});
+
+function updateActiveColorButton(activeBtn) {
+    colorButtons.forEach(btn => btn.classList.remove('active'));
+    activeBtn.classList.add('active');
+}
 
 brushSize.addEventListener('input', (e) => {
     brushSizeValue.textContent = e.target.value;
@@ -138,21 +175,32 @@ drawingCanvas.addEventListener('touchend', (e) => {
     drawingCanvas.dispatchEvent(mouseEvent);
 });
 
+function getCanvasCoordinates(e) {
+    const rect = drawingCanvas.getBoundingClientRect();
+    // Scale coordinates to account for CSS scaling of the canvas
+    const scaleX = drawingCanvas.width / rect.width;
+    const scaleY = drawingCanvas.height / rect.height;
+    return {
+        x: (e.clientX - rect.left) * scaleX,
+        y: (e.clientY - rect.top) * scaleY
+    };
+}
+
 function startDrawing(e) {
     if (!isSketcher) return;
     
     isDrawing = true;
-    const rect = drawingCanvas.getBoundingClientRect();
-    lastX = e.clientX - rect.left;
-    lastY = e.clientY - rect.top;
+    const coords = getCanvasCoordinates(e);
+    lastX = coords.x;
+    lastY = coords.y;
 }
 
 function draw(e) {
     if (!isDrawing || !isSketcher) return;
     
-    const rect = drawingCanvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const coords = getCanvasCoordinates(e);
+    const x = coords.x;
+    const y = coords.y;
     
     const color = colorPicker.value;
     const size = brushSize.value;
@@ -213,6 +261,39 @@ function showScreen(screen) {
     screen.classList.remove('hidden');
 }
 
+function startTimer(seconds) {
+    clearInterval(timerInterval);
+    let timeLeft = seconds;
+    updateTimerDisplay(timeLeft);
+    
+    timerInterval = setInterval(() => {
+        timeLeft--;
+        updateTimerDisplay(timeLeft);
+        
+        if (timeLeft <= 0) {
+            clearInterval(timerInterval);
+        }
+    }, 1000);
+}
+
+function updateTimerDisplay(seconds) {
+    const mins = Math.floor(seconds / 60);
+    const secs = seconds % 60;
+    timerDisplay.textContent = `${mins}:${secs.toString().padStart(2, '0')}`;
+    
+    if (seconds <= 10) {
+        timerDisplay.classList.add('warning');
+    } else {
+        timerDisplay.classList.remove('warning');
+    }
+}
+
+function stopTimer() {
+    clearInterval(timerInterval);
+    timerDisplay.textContent = '';
+    timerDisplay.classList.remove('warning');
+}
+
 function addGameMessage(message, type = 'info') {
     const messageDiv = document.createElement('div');
     messageDiv.className = `game-message ${type}`;
@@ -258,6 +339,7 @@ socket.on('lobbyCreated', (data) => {
     updatePlayersList(data.players);
     showScreen(lobbyScreen);
     startGameBtn.classList.remove('hidden');
+    lobbySettings.classList.remove('hidden');
     waitingMessage.classList.add('hidden');
 });
 
@@ -267,6 +349,7 @@ socket.on('lobbyJoined', (data) => {
     updatePlayersList(data.players);
     showScreen(lobbyScreen);
     startGameBtn.classList.add('hidden');
+    lobbySettings.classList.add('hidden');
     waitingMessage.classList.remove('hidden');
 });
 
@@ -284,6 +367,11 @@ socket.on('playerLeft', (data) => {
 
 socket.on('roundStarted', (data) => {
     isSketcher = (data.sketcherId === myPlayerId);
+    currentRound = data.currentRound || 1;
+    totalRounds = data.totalRounds || 3;
+    
+    roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
+    stopTimer();
     
     if (isSketcher) {
         showScreen(topicSelectionScreen);
@@ -294,6 +382,13 @@ socket.on('roundStarted', (data) => {
         currentSketcherInfo.textContent = 'Waiting for sketcher to choose a topic...';
         topicInfo.textContent = '';
         gameMessages.innerHTML = '';
+        
+        // Show end game button only for host
+        if (isHost) {
+            endGameBtn.classList.remove('hidden');
+        } else {
+            endGameBtn.classList.add('hidden');
+        }
     }
 });
 
@@ -312,6 +407,13 @@ socket.on('topicChoices', (data) => {
             topicInfo.innerHTML = `<strong>Draw: ${topic}</strong>`;
             gameMessages.innerHTML = '';
             ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+            
+            // Show end game button only for host
+            if (isHost) {
+                endGameBtn.classList.remove('hidden');
+            } else {
+                endGameBtn.classList.add('hidden');
+            }
         });
         topicChoices.appendChild(div);
     });
@@ -326,6 +428,11 @@ socket.on('topicSelected', (data) => {
         guessField.disabled = false;
         submitGuessBtn.disabled = false;
         guessField.placeholder = 'Type your guess here...';
+    }
+    
+    // Start the timer
+    if (data.drawTime) {
+        startTimer(data.drawTime);
     }
 });
 
@@ -352,6 +459,7 @@ socket.on('wrongGuess', () => {
 });
 
 socket.on('roundEnded', (data) => {
+    stopTimer();
     revealedTopic.textContent = data.topic;
     finalScoresList.innerHTML = '';
     data.scores.forEach((player, index) => {
@@ -361,8 +469,17 @@ socket.on('roundEnded', (data) => {
     });
     showScreen(roundEndScreen);
     
+    // Hide end game button when round ends
+    endGameBtn.classList.add('hidden');
+    
+    // Show appropriate button text and visibility based on game state
     if (isHost) {
         newRoundBtn.classList.remove('hidden');
+        if (data.gameEnded) {
+            newRoundBtn.textContent = 'Play Again';
+        } else {
+            newRoundBtn.textContent = 'Start Next Round';
+        }
     } else {
         newRoundBtn.classList.add('hidden');
     }
@@ -373,6 +490,7 @@ socket.on('error', (data) => {
 });
 
 socket.on('disconnect', () => {
+    stopTimer();
     showError('Disconnected from server. Please refresh the page.');
 });
 

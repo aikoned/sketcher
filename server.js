@@ -44,6 +44,7 @@ function getRandomTopics(count = 3) {
 function createLobby(lobbyId, creatorId, creatorName) {
     const lobby = {
         id: lobbyId,
+        hostId: creatorId,
         players: new Map(),
         gameState: 'waiting', // waiting, choosing, drawing, finished
         currentSketcherId: null,
@@ -52,7 +53,14 @@ function createLobby(lobbyId, creatorId, creatorName) {
         drawingData: [],
         guesses: [],
         scores: new Map(),
-        roundStartTime: null
+        roundStartTime: null,
+        // Game settings
+        totalRounds: 3,
+        currentRound: 0,
+        drawTime: 90,
+        roundTimer: null,
+        sketcherOrder: [],
+        shouldResetScores: false
     };
     
     lobby.players.set(creatorId, {
@@ -67,19 +75,54 @@ function createLobby(lobbyId, creatorId, creatorName) {
     return lobby;
 }
 
-function selectRandomSketcher(lobby) {
-    const playerIds = Array.from(lobby.players.keys());
-    const randomIndex = Math.floor(Math.random() * playerIds.length);
-    return playerIds[randomIndex];
+function selectNextSketcher(lobby) {
+    // If no sketcher order established or we need to refresh
+    if (lobby.sketcherOrder.length === 0) {
+        lobby.sketcherOrder = Array.from(lobby.players.keys());
+        // Fisher-Yates shuffle
+        for (let i = lobby.sketcherOrder.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [lobby.sketcherOrder[i], lobby.sketcherOrder[j]] = [lobby.sketcherOrder[j], lobby.sketcherOrder[i]];
+        }
+    }
+    
+    // Get next sketcher
+    const nextSketcher = lobby.sketcherOrder.shift();
+    
+    // If the player left, try next one
+    if (!lobby.players.has(nextSketcher)) {
+        if (lobby.sketcherOrder.length > 0) {
+            return selectNextSketcher(lobby);
+        }
+        // Fallback to any player
+        return Array.from(lobby.players.keys())[0];
+    }
+    
+    return nextSketcher;
 }
 
 function startRound(lobby) {
+    // Reset scores if starting a new game
+    if (lobby.shouldResetScores) {
+        lobby.players.forEach(player => {
+            player.score = 0;
+        });
+        lobby.shouldResetScores = false;
+    }
+    
+    lobby.currentRound++;
     lobby.gameState = 'choosing';
-    lobby.currentSketcherId = selectRandomSketcher(lobby);
+    lobby.currentSketcherId = selectNextSketcher(lobby);
     lobby.topicChoices = getRandomTopics(3);
     lobby.drawingData = [];
     lobby.guesses = [];
     lobby.roundStartTime = Date.now();
+    
+    // Clear any existing timer
+    if (lobby.roundTimer) {
+        clearTimeout(lobby.roundTimer);
+        lobby.roundTimer = null;
+    }
     
     // Reset hasGuessed for all players
     lobby.players.forEach(player => {
@@ -97,7 +140,13 @@ function calculatePoints(position, totalPlayers, timeTaken) {
     return basePoints + timeBonus;
 }
 
-function endRound(lobby) {
+function endRound(lobby, forceEnd = false) {
+    // Clear the round timer
+    if (lobby.roundTimer) {
+        clearTimeout(lobby.roundTimer);
+        lobby.roundTimer = null;
+    }
+    
     // Award points to sketcher based on how many people guessed
     const sketcher = lobby.players.get(lobby.currentSketcherId);
     if (sketcher) {
@@ -108,14 +157,27 @@ function endRound(lobby) {
     
     lobby.gameState = 'finished';
     
+    // Check if game should end (all rounds completed)
+    const gameEnded = lobby.currentRound >= lobby.totalRounds || forceEnd;
+    
     io.to(lobby.id).emit('roundEnded', {
         topic: lobby.currentTopic,
         scores: Array.from(lobby.players.values()).map(p => ({
             name: p.name,
             score: p.score
         })).sort((a, b) => b.score - a.score),
-        guesses: lobby.guesses
+        guesses: lobby.guesses,
+        currentRound: lobby.currentRound,
+        totalRounds: lobby.totalRounds,
+        gameEnded: gameEnded
     });
+    
+    // Mark that next startGame should reset scores
+    if (gameEnded) {
+        lobby.currentRound = 0;
+        lobby.sketcherOrder = [];
+        lobby.shouldResetScores = true;
+    }
 }
 
 io.on('connection', (socket) => {
@@ -204,7 +266,7 @@ io.on('connection', (socket) => {
         });
     });
     
-    socket.on('startGame', () => {
+    socket.on('startGame', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
         if (!lobby) return;
         
@@ -219,11 +281,23 @@ io.on('connection', (socket) => {
             return;
         }
         
+        // Apply game settings if provided (first round only)
+        if (data && lobby.currentRound === 0) {
+            if (data.rounds && Number.isInteger(data.rounds)) {
+                lobby.totalRounds = Math.min(Math.max(data.rounds, 1), 20);
+            }
+            if (data.drawTime && Number.isInteger(data.drawTime)) {
+                lobby.drawTime = Math.min(Math.max(data.drawTime, 30), 300);
+            }
+        }
+        
         startRound(lobby);
         
         io.to(socket.lobbyId).emit('roundStarted', {
             sketcherId: lobby.currentSketcherId,
-            gameState: lobby.gameState
+            gameState: lobby.gameState,
+            currentRound: lobby.currentRound,
+            totalRounds: lobby.totalRounds
         });
         
         // Send topic choices only to sketcher
@@ -244,11 +318,35 @@ io.on('connection', (socket) => {
         
         lobby.currentTopic = data.topic;
         lobby.gameState = 'drawing';
+        lobby.roundStartTime = Date.now();
         
         io.to(socket.lobbyId).emit('topicSelected', {
             gameState: lobby.gameState,
-            topicLength: lobby.currentTopic.length
+            topicLength: lobby.currentTopic.length,
+            drawTime: lobby.drawTime
         });
+        
+        // Set a timer to end the round automatically
+        lobby.roundTimer = setTimeout(() => {
+            if (lobby.gameState === 'drawing') {
+                endRound(lobby);
+            }
+        }, lobby.drawTime * 1000);
+    });
+    
+    socket.on('endGame', () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        // Only host can end the game
+        if (!socket.isHost) {
+            socket.emit('error', { message: 'Only the host can end the game' });
+            return;
+        }
+        
+        if (lobby.gameState === 'choosing' || lobby.gameState === 'drawing') {
+            endRound(lobby, true);
+        }
     });
     
     socket.on('draw', (data) => {
@@ -354,6 +452,10 @@ io.on('connection', (socket) => {
                 lobby.players.delete(socket.id);
                 
                 if (lobby.players.size === 0) {
+                    // Clear timer before deleting lobby
+                    if (lobby.roundTimer) {
+                        clearTimeout(lobby.roundTimer);
+                    }
                     lobbies.delete(socket.lobbyId);
                 } else {
                     io.to(socket.lobbyId).emit('playerLeft', {
@@ -370,27 +472,6 @@ io.on('connection', (socket) => {
         }
     });
 });
-
-function endRound(lobby) {
-    // Award points to sketcher based on how many people guessed
-    const sketcher = lobby.players.get(lobby.currentSketcherId);
-    if (sketcher) {
-        const sketcherPoints = lobby.guesses.length * 25;
-        sketcher.score += sketcherPoints;
-        lobby.scores.set(lobby.currentSketcherId, sketcher.score);
-    }
-    
-    lobby.gameState = 'finished';
-    
-    io.to(lobby.id).emit('roundEnded', {
-        topic: lobby.currentTopic,
-        scores: Array.from(lobby.players.values()).map(p => ({
-            name: p.name,
-            score: p.score
-        })).sort((a, b) => b.score - a.score),
-        guesses: lobby.guesses
-    });
-}
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
