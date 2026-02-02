@@ -787,7 +787,6 @@ input[type="number"]:focus {
     #drawingCanvas {
         max-width: 100%;
         height: auto;
-        touch-action: none; /* Prevents scrolling while drawing */
     }
     
     .guess-input {
