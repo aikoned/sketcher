@@ -240,7 +240,9 @@ input[type="number"]:focus {
     flex: 1;
     display: flex;
     flex-direction: column;
+    align-items: center;
     gap: 20px;
+    width: 100%;
 }
 
 #gameInfo,
@@ -289,6 +291,8 @@ input[type="number"]:focus {
     padding: 18px;
     border-radius: 12px;
     box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+    width: 100%;
+    max-width: 800px;
 }
 
 .color-presets {
@@ -356,16 +360,21 @@ input[type="number"]:focus {
 
 #drawingCanvas {
     width: 100%;
+    max-width: 800px;
+    aspect-ratio: 4 / 3;
     border: 3px solid #333;
     border-radius: 12px;
     background: white;
     cursor: crosshair;
     box-shadow: 0 8px 25px rgba(0, 0, 0, 0.15);
+    touch-action: none; /* Prevents scrolling/zooming while drawing on mobile */
 }
 
 .guess-input {
     display: flex;
     gap: 10px;
+    width: 100%;
+    max-width: 800px;
 }
 
 .guess-input input {
@@ -380,6 +389,8 @@ input[type="number"]:focus {
     padding: 15px;
     border-radius: 12px;
     box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.1);
+    width: 100%;
+    max-width: 800px;
 }
 
 .game-message {
@@ -641,18 +652,154 @@ input[type="number"]:focus {
     margin-top: 30px;
 }
 
-@media (max-width: 768px) {
+/* Large screens (desktops) */
+@media (max-width: 1200px) {
+    .game-sidebar {
+        flex: 0 0 220px;
+    }
+}
+
+/* Medium screens (tablets) */
+@media (max-width: 992px) {
+    body {
+        padding: 15px;
+    }
+    
+    .screen {
+        padding: 30px;
+    }
+    
+    h1 {
+        font-size: 2.5em;
+    }
+    
     .game-container {
         flex-direction: column;
     }
     
     .game-sidebar {
-        flex: 1;
+        flex: none;
+        width: 100%;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 15px;
+    }
+    
+    #gameInfo,
+    #playersScores {
+        flex: 1 1 calc(50% - 15px);
+        min-width: 200px;
+        margin-bottom: 0;
+    }
+    
+    #endGameBtn {
+        flex: 0 0 100%;
+    }
+}
+
+/* Small screens (mobile landscape and tablets) */
+@media (max-width: 768px) {
+    body {
+        padding: 10px;
+        align-items: flex-start;
+    }
+    
+    .screen {
+        padding: 20px;
+        border-radius: 15px;
+    }
+    
+    h1 {
+        font-size: 2em;
+    }
+    
+    h2 {
+        font-size: 1.4em;
+    }
+    
+    h3 {
+        font-size: 1em;
+    }
+    
+    p {
+        font-size: 0.95em;
+        margin-bottom: 20px;
+    }
+    
+    .btn {
+        padding: 12px 20px;
+        font-size: 14px;
+    }
+    
+    .button-group {
+        flex-direction: column;
+    }
+    
+    .lobby-settings {
+        padding: 15px;
+    }
+    
+    .setting-group {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 8px;
+    }
+    
+    .setting-group input[type="number"] {
+        width: 100%;
+    }
+    
+    .custom-words-section textarea {
+        font-size: 16px; /* Prevents zoom on iOS */
+    }
+    
+    #gameInfo,
+    #playersScores {
+        flex: 1 1 100%;
+    }
+    
+    .drawing-tools {
+        padding: 12px;
+    }
+    
+    .color-presets {
+        justify-content: center;
+    }
+    
+    .color-btn {
+        width: 28px;
+        height: 28px;
+    }
+    
+    .tool-group {
+        justify-content: center;
+    }
+    
+    .tool-buttons {
+        justify-content: center;
+    }
+    
+    .tool-buttons .btn {
+        padding: 8px 10px;
+        font-size: 12px;
     }
     
     #drawingCanvas {
         max-width: 100%;
         height: auto;
+    }
+    
+    .guess-input {
+        flex-direction: column;
+    }
+    
+    .guess-input input {
+        font-size: 16px; /* Prevents zoom on iOS */
+    }
+    
+    .game-messages {
+        min-height: 80px;
+        max-height: 150px;
     }
     
     .podium-place {
@@ -666,5 +813,217 @@ input[type="number"]:focus {
     
     .podium-name {
         font-size: 1em;
+    }
+    
+    .topic-choices {
+        gap: 10px;
+    }
+    
+    .topic-choice {
+        padding: 15px;
+        font-size: 16px;
+    }
+    
+    .timer-display {
+        font-size: 1.2em;
+    }
+    
+    .word-hint {
+        font-size: 1.2em;
+        letter-spacing: 2px;
+    }
+}
+
+/* Extra small screens (mobile portrait) */
+@media (max-width: 480px) {
+    body {
+        padding: 5px;
+    }
+    
+    .screen {
+        padding: 15px;
+        border-radius: 12px;
+    }
+    
+    h1 {
+        font-size: 1.7em;
+    }
+    
+    h2 {
+        font-size: 1.2em;
+    }
+    
+    .btn {
+        padding: 10px 15px;
+        font-size: 13px;
+    }
+    
+    input[type="text"] {
+        padding: 12px;
+        font-size: 16px; /* Prevents zoom on iOS */
+    }
+    
+    .game-sidebar {
+        gap: 10px;
+    }
+    
+    #gameInfo,
+    #playersScores {
+        padding: 12px;
+    }
+    
+    #playersListItems li,
+    #playersScoresList li,
+    #finalScoresList li {
+        padding: 10px 12px;
+        font-size: 0.9em;
+    }
+    
+    .drawing-tools {
+        padding: 10px;
+    }
+    
+    .color-btn {
+        width: 26px;
+        height: 26px;
+    }
+    
+    #colorPicker {
+        width: 40px;
+        height: 30px;
+    }
+    
+    .tool-group label {
+        min-width: auto;
+        font-size: 0.9em;
+    }
+    
+    .tool-buttons .btn {
+        padding: 6px 8px;
+        font-size: 11px;
+    }
+    
+    .shape-select {
+        font-size: 13px;
+        padding: 6px 10px;
+    }
+    
+    .game-messages {
+        min-height: 60px;
+        max-height: 120px;
+        padding: 10px;
+    }
+    
+    .game-message {
+        padding: 8px 10px;
+        font-size: 0.85em;
+    }
+    
+    .podium-container {
+        margin: 20px auto;
+    }
+    
+    .podium-place {
+        min-width: 70px;
+        padding: 12px 8px;
+    }
+    
+    .podium-place.first {
+        min-height: 140px;
+    }
+    
+    .podium-place.second {
+        min-height: 110px;
+    }
+    
+    .podium-place.third {
+        min-height: 80px;
+    }
+    
+    .podium-rank {
+        font-size: 1.6em;
+    }
+    
+    .podium-name {
+        font-size: 0.85em;
+    }
+    
+    .podium-score {
+        font-size: 0.8em;
+    }
+    
+    .error-message {
+        padding: 12px 18px;
+        font-size: 0.9em;
+        right: 10px;
+        top: 10px;
+        left: 10px;
+    }
+    
+    .topic-choice {
+        padding: 12px;
+        font-size: 14px;
+    }
+    
+    .word-hint {
+        font-size: 1em;
+        letter-spacing: 1px;
+        padding: 6px 10px;
+    }
+    
+    .round-info {
+        font-size: 1em;
+    }
+}
+
+/* Landscape orientation for mobile */
+@media (max-height: 500px) and (orientation: landscape) {
+    body {
+        align-items: flex-start;
+    }
+    
+    .screen {
+        padding: 15px;
+    }
+    
+    .game-container {
+        flex-direction: row;
+    }
+    
+    .game-sidebar {
+        flex: 0 0 180px;
+        max-height: calc(100vh - 60px);
+        overflow-y: auto;
+    }
+    
+    #gameInfo,
+    #playersScores {
+        padding: 10px;
+        margin-bottom: 10px;
+    }
+    
+    #drawingCanvas {
+        max-height: calc(100vh - 100px);
+        width: auto;
+    }
+    
+    .drawing-tools {
+        padding: 10px;
+    }
+    
+    .tool-group {
+        margin-bottom: 8px;
+    }
+    
+    h2 {
+        margin-bottom: 10px;
+    }
+}
+
+/* High DPI / Retina displays */
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 192dpi) {
+    .color-btn,
+    .recent-color-btn {
+        border-width: 1px;
     }
 }
