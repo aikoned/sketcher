@@ -92,6 +92,17 @@ let drawingHistory = []; // For undo functionality
 let recentColors = []; // Track recent colors used
 const MAX_RECENT_COLORS = 8;
 
+// Canvas for shape preview (overlay)
+let previewCanvas = null;
+let previewCtx = null;
+
+// Saved canvas state for undo (stores ImageData snapshots)
+let canvasSnapshots = [];
+
+// Track if we're receiving a continuous stroke (for remote undo sync)
+let isReceivingStroke = false;
+let strokeTimeout = null;
+
 // Event Listeners
 createLobbyBtn.addEventListener('click', () => {
     const name = playerNameInput.value.trim();
@@ -134,6 +145,7 @@ startGameBtn.addEventListener('click', () => {
 clearCanvasBtn.addEventListener('click', () => {
     ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     drawingHistory = [];
+    canvasSnapshots = [];
     socket.emit('draw', { type: 'clear' });
 });
 
@@ -153,9 +165,11 @@ if (fillBtn) {
 
 if (undoBtn) {
     undoBtn.addEventListener('click', () => {
-        if (drawingHistory.length > 0 && isSketcher) {
-            drawingHistory.pop();
-            redrawCanvas();
+        if (canvasSnapshots.length > 0 && isSketcher) {
+            restoreCanvasSnapshot();
+            if (drawingHistory.length > 0) {
+                drawingHistory.pop();
+            }
             socket.emit('draw', { type: 'undo' });
         }
     });
@@ -309,6 +323,99 @@ brushSize.addEventListener('input', (e) => {
     brushSizeValue.textContent = e.target.value;
 });
 
+// Initialize preview canvas (overlay for real-time shape preview)
+function initPreviewCanvas() {
+    if (!previewCanvas) {
+        previewCanvas = document.createElement('canvas');
+        previewCanvas.width = drawingCanvas.width;
+        previewCanvas.height = drawingCanvas.height;
+        previewCanvas.style.position = 'absolute';
+        previewCanvas.style.pointerEvents = 'none';
+        previewCanvas.style.left = '0';
+        previewCanvas.style.top = '0';
+        previewCanvas.style.width = '100%';
+        previewCanvas.style.height = '100%';
+        previewCanvas.style.borderRadius = '12px';
+        
+        // Position the preview canvas over the drawing canvas
+        const canvasContainer = drawingCanvas.parentElement;
+        if (canvasContainer) {
+            const wrapper = document.createElement('div');
+            wrapper.style.position = 'relative';
+            wrapper.style.display = 'inline-block';
+            wrapper.style.width = '100%';
+            wrapper.style.maxWidth = '800px';
+            drawingCanvas.parentNode.insertBefore(wrapper, drawingCanvas);
+            wrapper.appendChild(drawingCanvas);
+            wrapper.appendChild(previewCanvas);
+        }
+        
+        previewCtx = previewCanvas.getContext('2d');
+    }
+}
+
+// Call init when the DOM is ready
+initPreviewCanvas();
+
+// Save canvas snapshot for undo (stores full ImageData)
+function saveCanvasSnapshot() {
+    const snapshot = ctx.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
+    canvasSnapshots.push(snapshot);
+    // Limit snapshot history to prevent memory issues
+    if (canvasSnapshots.length > 100) {
+        canvasSnapshots.shift();
+    }
+}
+
+// Restore canvas from last snapshot
+function restoreCanvasSnapshot() {
+    if (canvasSnapshots.length > 0) {
+        const snapshot = canvasSnapshots.pop();
+        ctx.putImageData(snapshot, 0, 0);
+    } else {
+        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    }
+}
+
+// Clear preview canvas
+function clearPreview() {
+    if (previewCtx) {
+        previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+    }
+}
+
+// Draw shape preview on the preview canvas
+function drawShapePreview(shapeType, x1, y1, x2, y2, color, size) {
+    if (!previewCtx) return;
+    
+    clearPreview();
+    
+    previewCtx.strokeStyle = color;
+    previewCtx.lineWidth = size;
+    previewCtx.lineCap = 'round';
+    previewCtx.beginPath();
+    
+    switch (shapeType) {
+        case 'rectangle':
+            previewCtx.rect(x1, y1, x2 - x1, y2 - y1);
+            previewCtx.stroke();
+            break;
+        case 'circle':
+            const centerX = (x1 + x2) / 2;
+            const centerY = (y1 + y2) / 2;
+            const radiusX = Math.abs(x2 - x1) / 2;
+            const radiusY = Math.abs(y2 - y1) / 2;
+            previewCtx.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, 2 * Math.PI);
+            previewCtx.stroke();
+            break;
+        case 'line':
+            previewCtx.moveTo(x1, y1);
+            previewCtx.lineTo(x2, y2);
+            previewCtx.stroke();
+            break;
+    }
+}
+
 // Canvas drawing
 drawingCanvas.addEventListener('mousedown', startDrawing);
 drawingCanvas.addEventListener('mousemove', draw);
@@ -360,6 +467,8 @@ function startDrawing(e) {
     
     // Handle fill tool
     if (currentTool === 'fill') {
+        // Save snapshot before fill
+        saveCanvasSnapshot();
         const color = colorPicker.value;
         floodFill(Math.floor(coords.x), Math.floor(coords.y), color);
         addRecentColor(color);
@@ -370,10 +479,15 @@ function startDrawing(e) {
     lastX = coords.x;
     lastY = coords.y;
     
-    // For shapes, save the start position
+    // For shapes, save the start position and a snapshot
     if (currentTool === 'shape' && currentShape !== 'none') {
         shapeStartX = coords.x;
         shapeStartY = coords.y;
+        // Save snapshot before shape drawing for undo
+        saveCanvasSnapshot();
+    } else {
+        // For freehand drawing, save snapshot at start of stroke
+        saveCanvasSnapshot();
     }
 }
 
@@ -384,8 +498,11 @@ function draw(e) {
     const x = coords.x;
     const y = coords.y;
     
-    // For shape tool, don't draw while dragging (will preview later)
+    // For shape tool, show real-time preview instead of drawing
     if (currentTool === 'shape' && currentShape !== 'none') {
+        const color = colorPicker.value;
+        const size = parseInt(brushSize.value, 10);
+        drawShapePreview(currentShape, shapeStartX, shapeStartY, x, y, color, size);
         return;
     }
     
@@ -419,6 +536,7 @@ function draw(e) {
 function stopDrawing(e) {
     if (!isDrawing || !isSketcher) {
         isDrawing = false;
+        clearPreview();
         return;
     }
     
@@ -439,6 +557,8 @@ function stopDrawing(e) {
             size: size
         };
         
+        // Clear the preview and draw on actual canvas
+        clearPreview();
         drawShape(currentShape, shapeStartX, shapeStartY, coords.x, coords.y, color, size);
         drawingHistory.push(shapeData);
         socket.emit('draw', shapeData);
@@ -750,6 +870,7 @@ socket.on('roundStarted', (data) => {
     // Reset drawing tools for new round
     setTool('pen');
     drawingHistory = [];
+    canvasSnapshots = [];
     if (shapeSelect) shapeSelect.value = 'none';
     currentShape = 'none';
     
@@ -788,6 +909,7 @@ socket.on('topicChoices', (data) => {
             gameMessages.innerHTML = '';
             ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
             drawingHistory = [];
+            canvasSnapshots = [];
             
             // Display current scores for sketcher
             updatePlayersScores(currentPlayers);
@@ -838,21 +960,45 @@ socket.on('drawing', (data) => {
     if (data.type === 'clear') {
         ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
         drawingHistory = [];
+        canvasSnapshots = [];
+        isReceivingStroke = false;
+        if (strokeTimeout) clearTimeout(strokeTimeout);
     } else if (data.type === 'line') {
+        // Save snapshot at the start of a new stroke (detected by gap in line data)
+        if (!isReceivingStroke) {
+            saveCanvasSnapshot();
+            isReceivingStroke = true;
+        }
+        
         drawLine(data.x1, data.y1, data.x2, data.y2, data.color, data.size);
         drawingHistory.push(data);
+        
+        // Reset stroke detection after a pause
+        if (strokeTimeout) clearTimeout(strokeTimeout);
+        strokeTimeout = setTimeout(() => {
+            isReceivingStroke = false;
+        }, 100);
     } else if (data.type === 'shape') {
+        // Save snapshot before remote shape for undo
+        saveCanvasSnapshot();
         drawShape(data.shapeType, data.x1, data.y1, data.x2, data.y2, data.color, data.size);
         drawingHistory.push(data);
+        isReceivingStroke = false;
     } else if (data.type === 'fill') {
+        // Save snapshot before remote fill for undo
+        saveCanvasSnapshot();
         // Replay fill - need to apply it to the canvas
         performFillFromRemote(data.x, data.y, data.color);
         drawingHistory.push(data);
+        isReceivingStroke = false;
     } else if (data.type === 'undo') {
-        if (drawingHistory.length > 0) {
-            drawingHistory.pop();
-            redrawCanvas();
+        if (canvasSnapshots.length > 0) {
+            restoreCanvasSnapshot();
+            if (drawingHistory.length > 0) {
+                drawingHistory.pop();
+            }
         }
+        isReceivingStroke = false;
     }
 });
 
