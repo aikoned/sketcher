@@ -139,6 +139,8 @@ let lastBatchSendTime = 0;
 let canvasScale = 1;
 
 // Performance: Lag indicator and auto-resync
+const PING_INTERVAL = 3000; // Ping server every 3 seconds
+const SERVER_TIME_STALENESS_THRESHOLD = 2000; // Server time considered stale after 2 seconds
 let lastServerPing = 0;
 let connectionQuality = 'good'; // 'good', 'fair', 'poor'
 let lastCanvasStateHash = null;
@@ -1027,7 +1029,7 @@ function startTimer(seconds) {
     // Performance: Local timer as fallback, but server tick is authoritative
     timerInterval = setInterval(() => {
         // Use server time if available, otherwise decrement locally
-        if (serverTimeRemaining !== null && Date.now() - lastServerTimeUpdate < 2000) {
+        if (serverTimeRemaining !== null && Date.now() - lastServerTimeUpdate < SERVER_TIME_STALENESS_THRESHOLD) {
             // Server time is recent, use it
             const elapsed = Math.floor((Date.now() - lastServerTimeUpdate) / 1000);
             timeLeft = Math.max(0, serverTimeRemaining - elapsed);
@@ -1165,7 +1167,7 @@ function startPingInterval() {
     pingInterval = setInterval(() => {
         lastPingTime = Date.now();
         socket.emit('ping');
-    }, 3000); // Ping every 3 seconds
+    }, PING_INTERVAL);
 }
 
 function stopPingInterval() {
@@ -1450,17 +1452,11 @@ socket.on('drawingBatch', (data) => {
         isReceivingStroke = true;
     }
     
-    // Draw all strokes in the batch with interpolation
+    // Draw all strokes in the batch
     data.strokes.forEach((stroke, index) => {
         if (stroke.type === 'line') {
-            // Apply interpolation for smoother curves between points
-            if (index > 0 && data.strokes[index - 1].type === 'line') {
-                const prev = data.strokes[index - 1];
-                // Interpolate intermediate points for smoother curves
-                drawInterpolatedLine(prev, stroke);
-            } else {
-                drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
-            }
+            // Draw continuous line segments from batched strokes
+            drawContinuousLine(stroke);
             drawingHistory.push(stroke);
         }
     });
@@ -1472,10 +1468,9 @@ socket.on('drawingBatch', (data) => {
     }, 100);
 });
 
-// Performance: Draw interpolated line for smoother curves
-function drawInterpolatedLine(prev, current) {
-    // Simple linear interpolation - draw the current segment
-    // The smoothness comes from having continuous points
+// Performance: Draw continuous line segment from batched strokes
+function drawContinuousLine(current) {
+    // Draw the current segment - smoothness comes from batched continuous points
     drawLine(current.x1, current.y1, current.x2, current.y2, current.color, current.size);
 }
 

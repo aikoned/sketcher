@@ -23,6 +23,9 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Game state
 const lobbies = new Map();
 
+// Performance: Server timer tick interval (broadcast authoritative time every N ms)
+const TIMER_TICK_INTERVAL = 5000;
+
 // Word packs system with difficulty and categories
 const wordPacks = {
     easy: {
@@ -317,9 +320,8 @@ function startHintTimer(lobby, totalTime) {
     const startTime = Date.now();
     lobby.hintRevealed = []; // Initialize here to avoid repeated checks
     
-    // Performance: Track tick count for authoritative timer (send every 5 seconds)
+    // Performance: Track tick count for authoritative timer
     let lastTickTime = 0;
-    const TICK_INTERVAL = 5000; // Send timer tick every 5 seconds
     
     lobby.hintTimer = setInterval(() => {
         const elapsed = (Date.now() - startTime) / 1000;
@@ -327,7 +329,7 @@ function startHintTimer(lobby, totalTime) {
         
         // Performance: Send authoritative timer tick to clients periodically
         const now = Date.now();
-        if (now - lastTickTime >= TICK_INTERVAL) {
+        if (now - lastTickTime >= TIMER_TICK_INTERVAL) {
             lastTickTime = now;
             io.to(lobby.id).emit('timerTick', {
                 timeRemaining: Math.floor(remaining)
