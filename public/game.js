@@ -152,6 +152,14 @@ const LAG_THRESHOLD_POOR = 300; // ms
 let serverTimeRemaining = null;
 let lastServerTimeUpdate = 0;
 
+// Fault tolerance: Debounce for timer resync requests
+const RESYNC_DEBOUNCE_MS = 5000; // Minimum 5 seconds between resync requests
+let lastResyncRequestTime = 0;
+
+// Fault tolerance: Minimum tab hidden duration before requesting resync
+const TAB_HIDDEN_RESYNC_THRESHOLD_MS = 10000; // 10 seconds
+let tabHiddenTime = 0;
+
 // Event Listeners
 createLobbyBtn.addEventListener('click', () => {
     const name = playerNameInput.value.trim();
@@ -1196,11 +1204,20 @@ socket.on('pong', () => {
     
     updateLagIndicator(connectionQuality);
     
-    // Fault tolerance: Request timer resync after recovering from lag spike
+    // Fault tolerance: Request timer resync after recovering from lag spike (with debounce)
     if (previousQuality === 'poor' && connectionQuality !== 'poor' && currentLobbyId) {
-        socket.emit('requestTimerResync');
+        requestDebouncedTimerResync();
     }
 });
+
+// Fault tolerance: Debounced timer resync to avoid excessive requests
+function requestDebouncedTimerResync() {
+    const now = Date.now();
+    if (now - lastResyncRequestTime >= RESYNC_DEBOUNCE_MS) {
+        lastResyncRequestTime = now;
+        socket.emit('requestTimerResync');
+    }
+}
 
 // Performance: Update lag indicator UI
 function updateLagIndicator(quality) {
@@ -1864,7 +1881,7 @@ socket.on('timerResync', (data) => {
         
         // Immediately update display with server time
         updateTimerDisplay(serverTimeRemaining);
-        addGameMessage('Timer synced with server', 'info');
+        // Note: No message shown for automatic resyncs to avoid UI noise
     }
 });
 
@@ -1950,17 +1967,16 @@ socket.on('gameStateResync', (data) => {
     addGameMessage('Game state synced with server', 'info');
 });
 
-// Fault tolerance: Request resync on visibility change (tab becomes active)
+// Fault tolerance: Request resync on visibility change (tab becomes active after being hidden for a while)
 document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && currentLobbyId) {
-        // Request full state resync when tab becomes visible
-        socket.emit('requestGameStateResync');
+    if (document.hidden) {
+        // Track when tab was hidden
+        tabHiddenTime = Date.now();
+    } else if (currentLobbyId) {
+        // Tab became visible - check if we were hidden long enough to warrant resync
+        const hiddenDuration = Date.now() - tabHiddenTime;
+        if (hiddenDuration >= TAB_HIDDEN_RESYNC_THRESHOLD_MS) {
+            socket.emit('requestGameStateResync');
+        }
     }
 });
-
-// Fault tolerance: Request timer resync after network lag spike
-function requestTimerResyncIfNeeded() {
-    if (connectionQuality === 'poor' && currentLobbyId) {
-        socket.emit('requestTimerResync');
-    }
-}

@@ -26,8 +26,8 @@ const lobbies = new Map();
 // Performance: Server timer tick interval (broadcast authoritative time every N ms)
 const TIMER_TICK_INTERVAL = 5000;
 
-// Fault tolerance: Disconnection timeout for reconnection grace period
-const DISCONNECT_TIMEOUT_MS = 30000;
+// Fault tolerance: Reconnection grace period in milliseconds (time to reconnect before full removal)
+const RECONNECTION_GRACE_PERIOD_MS = 30000;
 
 // Fault tolerance: Round state snapshot for rollback capability
 function createRoundStateSnapshot(lobby) {
@@ -508,8 +508,10 @@ function skipRoundGracefully(lobby, reason = 'Drawer left during choosing phase'
 }
 
 // Fault tolerance: Transfer host to another player during active game
+// Uses first connected player in insertion order (join order) for deterministic selection
 function transferHostMidGame(lobby, oldHostId) {
     // Find a connected (non-disconnected) player to be new host
+    // Map maintains insertion order, so first match is the earliest joined player
     let newHostId = null;
     for (const [id, player] of lobby.players) {
         if (id !== oldHostId && !player.disconnected) {
@@ -537,9 +539,10 @@ function transferHostMidGame(lobby, oldHostId) {
     }
     
     // Notify all players about the host change
+    const newHostPlayer = lobby.players.get(newHostId);
     io.to(lobby.id).emit('hostChanged', {
         newHostId: newHostId,
-        newHostName: lobby.players.get(newHostId)?.name || 'Unknown'
+        newHostName: newHostPlayer ? newHostPlayer.name : 'Player'
     });
     
     return newHostId;
@@ -589,7 +592,7 @@ function handlePlayerDisconnection(lobby, socket, lobbyId) {
     // Set timeout for full removal if player doesn't reconnect
     const timeoutId = setTimeout(() => {
         handlePlayerRemovalAfterTimeout(lobbyId, socket.id, socket.playerName);
-    }, DISCONNECT_TIMEOUT_MS);
+    }, RECONNECTION_GRACE_PERIOD_MS);
     
     // Store timeout ID for potential cancellation on reconnect
     lobby.disconnectionTimeouts.set(socket.id, timeoutId);
