@@ -22,26 +22,105 @@ app.use(express.static(path.join(__dirname, 'public')));
 
 // Game state
 const lobbies = new Map();
-const topics = [
-    'Cat', 'Dog', 'House', 'Tree', 'Car', 'Flower', 'Sun', 'Moon',
-    'Mountain', 'Beach', 'Pizza', 'Hamburger', 'Ice Cream', 'Rainbow',
-    'Butterfly', 'Fish', 'Bird', 'Elephant', 'Castle', 'Robot',
-    'Rocket', 'Guitar', 'Piano', 'Camera', 'Book', 'Computer',
-    'Phone', 'Watch', 'Glasses', 'Hat', 'Shoe', 'Chair', 'Table',
-    'Cup', 'Bottle', 'Umbrella', 'Balloon', 'Clock', 'Key', 'Heart'
+
+// Word packs system with difficulty and categories
+const wordPacks = {
+    easy: {
+        general: ['Cat', 'Dog', 'House', 'Tree', 'Car', 'Sun', 'Moon', 'Star', 'Ball', 'Book', 'Cup', 'Hat', 'Shoe', 'Chair', 'Table', 'Bed', 'Door', 'Box', 'Key', 'Egg'],
+        animals: ['Cat', 'Dog', 'Fish', 'Bird', 'Bear', 'Duck', 'Frog', 'Pig', 'Cow', 'Bee'],
+        food: ['Apple', 'Banana', 'Pizza', 'Cake', 'Egg', 'Bread', 'Cheese', 'Cookie', 'Ice Cream', 'Hot Dog'],
+        gaming: ['Ball', 'Dice', 'Card', 'Kite', 'Doll', 'Blocks', 'Puzzle', 'Yo-yo', 'Top', 'Sled'],
+        anime: ['Cat', 'Dog', 'Sword', 'Star', 'Heart', 'Crown', 'Cape', 'Mask', 'Wand', 'Ribbon']
+    },
+    medium: {
+        general: ['Flower', 'Mountain', 'Beach', 'Rainbow', 'Butterfly', 'Elephant', 'Castle', 'Robot', 'Rocket', 'Guitar', 'Piano', 'Camera', 'Computer', 'Phone', 'Watch', 'Glasses', 'Bottle', 'Umbrella', 'Balloon', 'Clock'],
+        animals: ['Elephant', 'Giraffe', 'Penguin', 'Dolphin', 'Turtle', 'Rabbit', 'Squirrel', 'Owl', 'Shark', 'Butterfly'],
+        food: ['Hamburger', 'Spaghetti', 'Pancake', 'Sandwich', 'Cupcake', 'Donut', 'Popcorn', 'Taco', 'Sushi', 'Waffle'],
+        gaming: ['Controller', 'Console', 'Joystick', 'Headset', 'Trophy', 'Medal', 'Champion', 'Quest', 'Battle', 'Shield'],
+        anime: ['Ninja', 'Samurai', 'Dragon', 'Monster', 'Spirit', 'Demon', 'Angel', 'Wizard', 'Knight', 'Princess']
+    },
+    hard: {
+        general: ['Architecture', 'Photosynthesis', 'Constellation', 'Microscope', 'Hieroglyphics', 'Archaeology', 'Renaissance', 'Symphony', 'Metamorphosis', 'Kaleidoscope'],
+        animals: ['Chameleon', 'Platypus', 'Orangutan', 'Armadillo', 'Porcupine', 'Salamander', 'Hippopotamus', 'Tarantula', 'Narwhal', 'Jellyfish'],
+        food: ['Croissant', 'Bruschetta', 'Ratatouille', 'Tiramisu', 'Guacamole', 'Quesadilla', 'Stroganoff', 'Bouillabaisse', 'Chimichanga', 'Fettuccine'],
+        gaming: ['Multiplayer', 'Checkpoint', 'Speedrun', 'Achievement', 'Leaderboard', 'Respawn', 'Inventory', 'Campaign', 'Cutscene', 'Sandbox'],
+        anime: ['Shinigami', 'Chakra', 'Bankai', 'Hokage', 'Titan', 'Alchemy', 'Guild', 'Quirk', 'Stand', 'Keyblade']
+    }
+};
+
+// Default topics for backwards compatibility
+const defaultTopics = [
+    ...wordPacks.easy.general,
+    ...wordPacks.medium.general
 ];
 
+// Calculate Levenshtein distance for anti-cheese
+function levenshteinDistance(str1, str2) {
+    const m = str1.length;
+    const n = str2.length;
+    const dp = Array(m + 1).fill(null).map(() => Array(n + 1).fill(0));
+    
+    for (let i = 0; i <= m; i++) dp[i][0] = i;
+    for (let j = 0; j <= n; j++) dp[0][j] = j;
+    
+    for (let i = 1; i <= m; i++) {
+        for (let j = 1; j <= n; j++) {
+            if (str1[i - 1] === str2[j - 1]) {
+                dp[i][j] = dp[i - 1][j - 1];
+            } else {
+                dp[i][j] = 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
+            }
+        }
+    }
+    return dp[m][n];
+}
+
+// Check if guess is too close to answer (anti-cheese)
+function isGuessTooClose(guess, answer) {
+    const normalizedGuess = guess.toLowerCase().replace(/\s+/g, '');
+    const normalizedAnswer = answer.toLowerCase().replace(/\s+/g, '');
+    
+    // Check for substring matches (e.g., "c a t" for "cat")
+    if (normalizedGuess === normalizedAnswer) {
+        return false; // Exact match is valid
+    }
+    
+    // Check if removing spaces from guess would match answer
+    const guessNoSpaces = guess.replace(/\s+/g, '').toLowerCase();
+    if (guessNoSpaces === normalizedAnswer && guess !== answer.toLowerCase()) {
+        return true; // Cheesy spacing attempt
+    }
+    
+    // Check Levenshtein distance - if too close but not exact, block it
+    const distance = levenshteinDistance(normalizedGuess, normalizedAnswer);
+    const threshold = Math.max(1, Math.floor(normalizedAnswer.length * 0.2)); // 20% of word length
+    
+    if (distance > 0 && distance <= threshold && distance < normalizedAnswer.length) {
+        return true; // Too close to be a legitimate guess
+    }
+    
+    return false;
+}
+
 function getRandomTopics(count = 3, lobby = null) {
-    // Use custom words if available and configured
-    let wordPool = [...topics];
+    // Build word pool based on selected packs
+    let wordPool = [];
     
     if (lobby && lobby.customWords && lobby.customWords.length > 0) {
         if (lobby.useCustomWordsOnly && lobby.customWords.length >= count) {
             wordPool = [...lobby.customWords];
         } else {
-            // Mix custom words with default words
-            wordPool = [...topics, ...lobby.customWords];
+            wordPool = [...getWordPoolFromPacks(lobby), ...lobby.customWords];
         }
+    } else if (lobby && lobby.selectedPacks && lobby.selectedPacks.length > 0) {
+        wordPool = getWordPoolFromPacks(lobby);
+    } else {
+        wordPool = [...defaultTopics];
+    }
+    
+    // Ensure we have at least some words
+    if (wordPool.length < count) {
+        wordPool = [...defaultTopics];
     }
     
     // Fisher-Yates shuffle for uniform distribution
@@ -51,6 +130,25 @@ function getRandomTopics(count = 3, lobby = null) {
         [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
     }
     return shuffled.slice(0, count);
+}
+
+function getWordPoolFromPacks(lobby) {
+    const wordPool = [];
+    const difficulties = lobby.selectedDifficulties || ['easy', 'medium'];
+    const categories = lobby.selectedCategories || ['general'];
+    
+    for (const difficulty of difficulties) {
+        if (wordPacks[difficulty]) {
+            for (const category of categories) {
+                if (wordPacks[difficulty][category]) {
+                    wordPool.push(...wordPacks[difficulty][category]);
+                }
+            }
+        }
+    }
+    
+    // Remove duplicates
+    return [...new Set(wordPool)];
 }
 
 function createLobby(lobbyId, creatorId, creatorName) {
@@ -71,10 +169,21 @@ function createLobby(lobbyId, creatorId, creatorName) {
         currentRound: 0,
         drawTime: 90,
         roundTimer: null,
+        hintTimer: null, // Timer for hint reveals
+        currentHint: '', // Current hint state
+        revealedIndices: [], // Indices of revealed letters
         sketcherOrder: [],
         shouldResetScores: false,
         customWords: [], // Custom words added by host
-        useCustomWordsOnly: false // Whether to use only custom words
+        useCustomWordsOnly: false, // Whether to use only custom words
+        // Word pack settings
+        selectedDifficulties: ['easy', 'medium'],
+        selectedCategories: ['general'],
+        // Rate limiting for guesses (player id -> last guess timestamp)
+        lastGuessTime: new Map(),
+        guessRateLimitMs: 400, // 400ms between guesses
+        // Chat messages
+        chatMessages: []
     };
     
     lobby.players.set(creatorId, {
@@ -131,17 +240,104 @@ function startRound(lobby) {
     lobby.drawingData = [];
     lobby.guesses = [];
     lobby.roundStartTime = Date.now();
+    lobby.revealedIndices = [];
+    lobby.currentHint = '';
     
-    // Clear any existing timer
+    // Clear any existing timers
     if (lobby.roundTimer) {
         clearTimeout(lobby.roundTimer);
         lobby.roundTimer = null;
     }
+    if (lobby.hintTimer) {
+        clearInterval(lobby.hintTimer);
+        lobby.hintTimer = null;
+    }
+    
+    // Clear rate limit data
+    lobby.lastGuessTime.clear();
     
     // Reset hasGuessed for all players
     lobby.players.forEach(player => {
         player.hasGuessed = false;
     });
+}
+
+// Generate hint string with revealed letters
+function generateHint(topic, revealedIndices) {
+    return topic.split('').map((char, idx) => {
+        if (char === ' ') return ' ';
+        if (revealedIndices.includes(idx)) return char;
+        return '_';
+    }).join('');
+}
+
+// Reveal a random unrevealed letter
+function revealRandomLetter(lobby) {
+    if (!lobby.currentTopic) return;
+    
+    const topic = lobby.currentTopic;
+    const unrevealedIndices = [];
+    
+    for (let i = 0; i < topic.length; i++) {
+        if (topic[i] !== ' ' && !lobby.revealedIndices.includes(i)) {
+            unrevealedIndices.push(i);
+        }
+    }
+    
+    if (unrevealedIndices.length === 0) return;
+    
+    // Pick a random unrevealed index
+    const randomIdx = unrevealedIndices[Math.floor(Math.random() * unrevealedIndices.length)];
+    lobby.revealedIndices.push(randomIdx);
+    lobby.currentHint = generateHint(topic, lobby.revealedIndices);
+    
+    // Emit hint update to all players except sketcher
+    io.to(lobby.id).emit('hintUpdate', {
+        wordHint: lobby.currentHint
+    });
+}
+
+// Start hint timer - reveals letters at 30s, 15s, etc.
+function startHintTimer(lobby, totalTime) {
+    const hintIntervals = [];
+    
+    // Calculate hint reveal times based on draw time
+    // Reveal at 2/3, 1/2, 1/3 of remaining time
+    if (totalTime >= 45) {
+        hintIntervals.push(Math.floor(totalTime * 0.67)); // ~30s remaining for 90s
+    }
+    if (totalTime >= 30) {
+        hintIntervals.push(Math.floor(totalTime * 0.5)); // ~15s remaining for 30s
+    }
+    if (totalTime >= 60) {
+        hintIntervals.push(Math.floor(totalTime * 0.33));
+    }
+    
+    const startTime = Date.now();
+    
+    lobby.hintTimer = setInterval(() => {
+        const elapsed = (Date.now() - startTime) / 1000;
+        const remaining = totalTime - elapsed;
+        
+        // Check if we should reveal a hint
+        for (let i = 0; i < hintIntervals.length; i++) {
+            const interval = hintIntervals[i];
+            // If we just passed the interval threshold (within 1 second)
+            if (remaining <= (totalTime - interval) && remaining > (totalTime - interval - 1)) {
+                if (!lobby.hintRevealed) lobby.hintRevealed = [];
+                if (!lobby.hintRevealed.includes(i)) {
+                    lobby.hintRevealed.push(i);
+                    revealRandomLetter(lobby);
+                }
+            }
+        }
+        
+        // Clear interval if round is over
+        if (remaining <= 0) {
+            clearInterval(lobby.hintTimer);
+            lobby.hintTimer = null;
+        }
+    }, 1000);
 }
 
 function calculatePoints(position, totalPlayers, timeTaken) {
@@ -160,6 +356,15 @@ function endRound(lobby, forceEnd = false) {
         clearTimeout(lobby.roundTimer);
         lobby.roundTimer = null;
     }
+    
+    // Clear hint timer
+    if (lobby.hintTimer) {
+        clearInterval(lobby.hintTimer);
+        lobby.hintTimer = null;
+    }
+    
+    // Store drawing data for replay before clearing
+    const replayData = [...lobby.drawingData];
     
     // Award points to sketcher based on how many people guessed
     const sketcher = lobby.players.get(lobby.currentSketcherId);
@@ -183,7 +388,8 @@ function endRound(lobby, forceEnd = false) {
         guesses: lobby.guesses,
         currentRound: lobby.currentRound,
         totalRounds: lobby.totalRounds,
-        gameEnded: gameEnded
+        gameEnded: gameEnded,
+        replayData: replayData // Include drawing data for replay
     });
     
     // Mark that next startGame should reset scores
@@ -334,17 +540,22 @@ io.on('connection', (socket) => {
         lobby.currentTopic = data.topic;
         lobby.gameState = 'drawing';
         lobby.roundStartTime = Date.now();
+        lobby.revealedIndices = [];
+        lobby.hintRevealed = [];
         
         // Create word hint showing format (e.g., "___ _____" for "Ice Cream")
-        const wordHint = lobby.currentTopic.split('').map(char => char === ' ' ? ' ' : '_').join('');
+        lobby.currentHint = generateHint(lobby.currentTopic, []);
         
         io.to(socket.lobbyId).emit('topicSelected', {
             gameState: lobby.gameState,
             topicLength: lobby.currentTopic.length,
-            wordHint: wordHint,
+            wordHint: lobby.currentHint,
             drawTime: lobby.drawTime,
             drawingData: lobby.drawingData
         });
+        
+        // Start hint timer
+        startHintTimer(lobby, lobby.drawTime);
         
         // Set a timer to end the round automatically
         lobby.roundTimer = setTimeout(() => {
@@ -477,13 +688,33 @@ io.on('connection', (socket) => {
         if (!lobby || lobby.currentSketcherId === socket.id) return;
         
         const player = lobby.players.get(socket.id);
-        if (player.hasGuessed) return;
+        if (!player || player.hasGuessed) return;
         
         // Validate guess input
         if (!data.guess || typeof data.guess !== 'string') return;
         
+        // Rate limiting - check if guessing too fast
+        const now = Date.now();
+        const lastGuess = lobby.lastGuessTime.get(socket.id) || 0;
+        if (now - lastGuess < lobby.guessRateLimitMs) {
+            socket.emit('rateLimited', { 
+                message: 'Slow down! Wait a moment before guessing again.',
+                waitMs: lobby.guessRateLimitMs - (now - lastGuess)
+            });
+            return;
+        }
+        lobby.lastGuessTime.set(socket.id, now);
+        
         const guess = data.guess.trim().replace(/\s+/g, ' ').toLowerCase();
         const correctAnswer = lobby.currentTopic.trim().replace(/\s+/g, ' ').toLowerCase();
+        
+        // Anti-cheese: check if guess is too close but not exact
+        if (isGuessTooClose(guess, correctAnswer)) {
+            socket.emit('antiCheese', { 
+                message: 'Nice try! But that guess is not allowed.'
+            });
+            return;
+        }
         
         if (guess === correctAnswer) {
             player.hasGuessed = true;
@@ -552,6 +783,143 @@ io.on('connection', (socket) => {
             words: lobby.customWords,
             useCustomWordsOnly: lobby.useCustomWordsOnly
         });
+    });
+    
+    // Update word pack settings
+    socket.on('updateWordPacks', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        // Only host can update word packs
+        if (!socket.isHost) {
+            socket.emit('error', { message: 'Only the host can update word packs' });
+            return;
+        }
+        
+        // Validate difficulties
+        const validDifficulties = ['easy', 'medium', 'hard'];
+        if (Array.isArray(data.difficulties)) {
+            lobby.selectedDifficulties = data.difficulties.filter(d => validDifficulties.includes(d));
+            if (lobby.selectedDifficulties.length === 0) {
+                lobby.selectedDifficulties = ['easy', 'medium'];
+            }
+        }
+        
+        // Validate categories
+        const validCategories = ['general', 'animals', 'food', 'gaming', 'anime'];
+        if (Array.isArray(data.categories)) {
+            lobby.selectedCategories = data.categories.filter(c => validCategories.includes(c));
+            if (lobby.selectedCategories.length === 0) {
+                lobby.selectedCategories = ['general'];
+            }
+        }
+        
+        socket.emit('wordPacksUpdated', {
+            difficulties: lobby.selectedDifficulties,
+            categories: lobby.selectedCategories
+        });
+        
+        // Notify all players
+        io.to(socket.lobbyId).emit('settingsChanged', {
+            difficulties: lobby.selectedDifficulties,
+            categories: lobby.selectedCategories
+        });
+    });
+    
+    // Kick player (host only)
+    socket.on('kickPlayer', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        // Only host can kick players
+        if (lobby.hostId !== socket.id) {
+            socket.emit('error', { message: 'Only the host can kick players' });
+            return;
+        }
+        
+        // Validate player ID
+        if (!data.playerId || typeof data.playerId !== 'string') {
+            socket.emit('error', { message: 'Invalid player ID' });
+            return;
+        }
+        
+        // Can't kick yourself
+        if (data.playerId === socket.id) {
+            socket.emit('error', { message: 'Cannot kick yourself' });
+            return;
+        }
+        
+        // Check if player exists
+        const playerToKick = lobby.players.get(data.playerId);
+        if (!playerToKick) {
+            socket.emit('error', { message: 'Player not found' });
+            return;
+        }
+        
+        // Remove player from lobby
+        const kickedPlayerName = playerToKick.name;
+        lobby.players.delete(data.playerId);
+        lobby.scores.delete(data.playerId);
+        
+        // Notify the kicked player
+        io.to(data.playerId).emit('kicked', { 
+            message: 'You have been kicked from the lobby by the host.' 
+        });
+        
+        // Make the kicked player leave the room
+        const kickedSocket = io.sockets.sockets.get(data.playerId);
+        if (kickedSocket) {
+            kickedSocket.leave(socket.lobbyId);
+            kickedSocket.lobbyId = null;
+            kickedSocket.playerName = null;
+            kickedSocket.isHost = false;
+        }
+        
+        // Notify remaining players
+        io.to(socket.lobbyId).emit('playerKicked', {
+            playerName: kickedPlayerName,
+            players: Array.from(lobby.players.values())
+        });
+        
+        // If kicked player was sketcher, end round
+        if (lobby.currentSketcherId === data.playerId && 
+            (lobby.gameState === 'choosing' || lobby.gameState === 'drawing')) {
+            endRound(lobby);
+        }
+    });
+    
+    // Chat message
+    socket.on('chatMessage', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        const player = lobby.players.get(socket.id);
+        if (!player) return;
+        
+        // Validate message
+        if (!data.message || typeof data.message !== 'string') return;
+        
+        // Sanitize and limit message length
+        const message = data.message.trim().substring(0, 200);
+        if (message.length === 0) return;
+        
+        // Create chat message object
+        const chatMessage = {
+            id: Date.now(),
+            playerId: socket.id,
+            playerName: player.name,
+            message: message,
+            timestamp: Date.now()
+        };
+        
+        // Store in lobby (limit to last 100 messages)
+        lobby.chatMessages.push(chatMessage);
+        if (lobby.chatMessages.length > 100) {
+            lobby.chatMessages.shift();
+        }
+        
+        // Broadcast to all players in lobby
+        io.to(socket.lobbyId).emit('chatMessage', chatMessage);
     });
     
     // Leave lobby

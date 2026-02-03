@@ -61,6 +61,30 @@ const customWordsInput = document.getElementById('customWordsInput');
 const useCustomWordsOnly = document.getElementById('useCustomWordsOnly');
 const saveCustomWordsBtn = document.getElementById('saveCustomWordsBtn');
 
+// Word pack elements
+const diffEasy = document.getElementById('diffEasy');
+const diffMedium = document.getElementById('diffMedium');
+const diffHard = document.getElementById('diffHard');
+const catGeneral = document.getElementById('catGeneral');
+const catAnimals = document.getElementById('catAnimals');
+const catFood = document.getElementById('catFood');
+const catGaming = document.getElementById('catGaming');
+const catAnime = document.getElementById('catAnime');
+const saveWordPacksBtn = document.getElementById('saveWordPacksBtn');
+
+// Chat elements
+const chatPanel = document.getElementById('chatPanel');
+const chatMessages = document.getElementById('chatMessages');
+const chatField = document.getElementById('chatField');
+const sendChatBtn = document.getElementById('sendChatBtn');
+
+// Replay elements
+const replayContainer = document.getElementById('replayContainer');
+const replayCanvas = document.getElementById('replayCanvas');
+const playReplayBtn = document.getElementById('playReplayBtn');
+let replayCtx = replayCanvas ? replayCanvas.getContext('2d') : null;
+let lastReplayData = [];
+
 // Podium elements
 const podiumFirst = document.getElementById('podiumFirst');
 const podiumSecond = document.getElementById('podiumSecond');
@@ -91,6 +115,7 @@ let currentPlayers = [];
 let drawingHistory = []; // For undo functionality
 let recentColors = []; // Track recent colors used
 const MAX_RECENT_COLORS = 8;
+let isReplayPlaying = false; // Replay state
 
 // Canvas for shape preview (overlay)
 let previewCanvas = null;
@@ -208,6 +233,170 @@ if (saveCustomWordsBtn) {
             useCustomWordsOnly: useCustomWordsOnly.checked
         });
     });
+}
+
+// Word packs
+if (saveWordPacksBtn) {
+    saveWordPacksBtn.addEventListener('click', () => {
+        const difficulties = [];
+        if (diffEasy && diffEasy.checked) difficulties.push('easy');
+        if (diffMedium && diffMedium.checked) difficulties.push('medium');
+        if (diffHard && diffHard.checked) difficulties.push('hard');
+        
+        const categories = [];
+        if (catGeneral && catGeneral.checked) categories.push('general');
+        if (catAnimals && catAnimals.checked) categories.push('animals');
+        if (catFood && catFood.checked) categories.push('food');
+        if (catGaming && catGaming.checked) categories.push('gaming');
+        if (catAnime && catAnime.checked) categories.push('anime');
+        
+        socket.emit('updateWordPacks', {
+            difficulties: difficulties,
+            categories: categories
+        });
+    });
+}
+
+// Chat
+if (sendChatBtn) {
+    sendChatBtn.addEventListener('click', sendChatMessage);
+}
+if (chatField) {
+    chatField.addEventListener('keypress', (e) => {
+        if (e.key === 'Enter') {
+            sendChatMessage();
+        }
+    });
+}
+
+function sendChatMessage() {
+    if (!chatField) return;
+    const message = chatField.value.trim();
+    if (message.length === 0) return;
+    
+    socket.emit('chatMessage', { message: message });
+    chatField.value = '';
+}
+
+function addChatMessage(data) {
+    if (!chatMessages) return;
+    
+    const messageDiv = document.createElement('div');
+    messageDiv.className = 'chat-message';
+    messageDiv.innerHTML = `<span class="chat-author">${escapeHtml(data.playerName)}:</span> <span class="chat-text">${escapeHtml(data.message)}</span>`;
+    chatMessages.appendChild(messageDiv);
+    
+    // Limit messages
+    while (chatMessages.children.length > 50) {
+        chatMessages.removeChild(chatMessages.firstChild);
+    }
+    
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+}
+
+// Replay
+if (playReplayBtn) {
+    playReplayBtn.addEventListener('click', () => {
+        if (!isReplayPlaying && lastReplayData.length > 0) {
+            playReplay(lastReplayData);
+        }
+    });
+}
+
+function playReplay(replayData) {
+    if (!replayCtx || !replayCanvas || isReplayPlaying) return;
+    
+    isReplayPlaying = true;
+    playReplayBtn.disabled = true;
+    playReplayBtn.textContent = '⏸️ Playing...';
+    
+    // Clear the replay canvas
+    replayCtx.clearRect(0, 0, replayCanvas.width, replayCanvas.height);
+    
+    // Scale factor for smaller replay canvas
+    const scaleX = replayCanvas.width / 800;
+    const scaleY = replayCanvas.height / 600;
+    
+    let index = 0;
+    const speed = 20; // 2x speed (50ms / 2 = 25ms per action)
+    
+    function replayStep() {
+        if (index >= replayData.length) {
+            isReplayPlaying = false;
+            playReplayBtn.disabled = false;
+            playReplayBtn.textContent = '▶️ Play Replay';
+            return;
+        }
+        
+        const action = replayData[index];
+        
+        if (action.type === 'line') {
+            drawReplayLine(
+                action.x1 * scaleX, action.y1 * scaleY,
+                action.x2 * scaleX, action.y2 * scaleY,
+                action.color, action.size * Math.min(scaleX, scaleY)
+            );
+        } else if (action.type === 'shape') {
+            drawReplayShape(
+                action.shapeType,
+                action.x1 * scaleX, action.y1 * scaleY,
+                action.x2 * scaleX, action.y2 * scaleY,
+                action.color, action.size * Math.min(scaleX, scaleY)
+            );
+        } else if (action.type === 'clear') {
+            replayCtx.clearRect(0, 0, replayCanvas.width, replayCanvas.height);
+        }
+        
+        index++;
+        setTimeout(replayStep, speed);
+    }
+    
+    replayStep();
+}
+
+function drawReplayLine(x1, y1, x2, y2, color, size) {
+    if (!replayCtx) return;
+    replayCtx.strokeStyle = color;
+    replayCtx.lineWidth = size;
+    replayCtx.lineCap = 'round';
+    replayCtx.beginPath();
+    replayCtx.moveTo(x1, y1);
+    replayCtx.lineTo(x2, y2);
+    replayCtx.stroke();
+}
+
+function drawReplayShape(shapeType, x1, y1, x2, y2, color, size) {
+    if (!replayCtx) return;
+    replayCtx.strokeStyle = color;
+    replayCtx.lineWidth = size;
+    replayCtx.lineCap = 'round';
+    replayCtx.beginPath();
+    
+    switch (shapeType) {
+        case 'rectangle':
+            replayCtx.rect(x1, y1, x2 - x1, y2 - y1);
+            replayCtx.stroke();
+            break;
+        case 'circle':
+            const centerX = (x1 + x2) / 2;
+            const centerY = (y1 + y2) / 2;
+            const radiusX = Math.abs(x2 - x1) / 2;
+            const radiusY = Math.abs(y2 - y1) / 2;
+            replayCtx.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, 2 * Math.PI);
+            replayCtx.stroke();
+            break;
+        case 'line':
+            replayCtx.moveTo(x1, y1);
+            replayCtx.lineTo(x2, y2);
+            replayCtx.stroke();
+            break;
+    }
 }
 
 // Back to lobby from game end screen
@@ -779,7 +968,25 @@ function updatePlayersList(players) {
     playersListItems.innerHTML = '';
     players.forEach(player => {
         const li = document.createElement('li');
-        li.textContent = player.name;
+        
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'player-name';
+        nameSpan.textContent = player.name;
+        li.appendChild(nameSpan);
+        
+        // Add kick button for host (but not for themselves)
+        if (isHost && player.id !== myPlayerId) {
+            const kickBtn = document.createElement('button');
+            kickBtn.className = 'kick-btn';
+            kickBtn.textContent = '❌ Kick';
+            kickBtn.addEventListener('click', () => {
+                if (confirm(`Are you sure you want to kick ${player.name}?`)) {
+                    socket.emit('kickPlayer', { playerId: player.id });
+                }
+            });
+            li.appendChild(kickBtn);
+        }
+        
         playersListItems.appendChild(li);
     });
 }
@@ -789,7 +996,26 @@ function updatePlayersScores(players) {
     players.sort((a, b) => b.score - a.score);
     players.forEach(player => {
         const li = document.createElement('li');
-        li.textContent = `${player.name}: ${player.score} pts`;
+        
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'player-name';
+        nameSpan.textContent = `${player.name}: ${player.score} pts`;
+        li.appendChild(nameSpan);
+        
+        // Add kick button for host during game (but not for themselves or the sketcher)
+        if (isHost && player.id !== myPlayerId) {
+            const kickBtn = document.createElement('button');
+            kickBtn.className = 'kick-btn';
+            kickBtn.textContent = '❌';
+            kickBtn.title = `Kick ${player.name}`;
+            kickBtn.addEventListener('click', () => {
+                if (confirm(`Are you sure you want to kick ${player.name}?`)) {
+                    socket.emit('kickPlayer', { playerId: player.id });
+                }
+            });
+            li.appendChild(kickBtn);
+        }
+        
         playersScoresList.appendChild(li);
     });
 }
@@ -1075,6 +1301,11 @@ socket.on('wrongGuess', () => {
 socket.on('roundEnded', (data) => {
     stopTimer();
     
+    // Save replay data
+    if (data.replayData) {
+        lastReplayData = data.replayData;
+    }
+    
     // Check if the game has ended - show podium screen
     if (data.gameEnded && gameEndScreen) {
         showGameEndScreen(data);
@@ -1087,6 +1318,16 @@ socket.on('roundEnded', (data) => {
             li.textContent = `${index + 1}. ${player.name}: ${player.score} pts`;
             finalScoresList.appendChild(li);
         });
+        
+        // Prepare replay canvas
+        if (replayCtx && replayCanvas) {
+            replayCtx.clearRect(0, 0, replayCanvas.width, replayCanvas.height);
+            if (playReplayBtn) {
+                playReplayBtn.disabled = false;
+                playReplayBtn.textContent = '▶️ Play Replay';
+            }
+        }
+        
         showScreen(roundEndScreen);
         
         // Hide end game button when round ends
@@ -1275,4 +1516,56 @@ socket.on('playerDisconnected', (data) => {
 
 socket.on('customWordsUpdated', (data) => {
     addGameMessage(`Custom words updated! ${data.words.length} words saved.`, 'info');
+});
+
+// New socket event handlers
+
+socket.on('hintUpdate', (data) => {
+    // Update the word hint display
+    if (!isSketcher && topicInfo) {
+        topicInfo.innerHTML = `<span class="word-hint">${data.wordHint}</span>`;
+    }
+    addGameMessage('💡 A letter has been revealed!', 'info');
+});
+
+socket.on('rateLimited', (data) => {
+    addGameMessage(data.message, 'warning');
+});
+
+socket.on('antiCheese', (data) => {
+    addGameMessage(data.message, 'warning');
+});
+
+socket.on('kicked', (data) => {
+    // Player was kicked from the lobby
+    sessionStorage.removeItem('lobbyId');
+    sessionStorage.removeItem('isHost');
+    currentLobbyId = null;
+    isHost = false;
+    showScreen(welcomeScreen);
+    showError(data.message);
+});
+
+socket.on('playerKicked', (data) => {
+    addGameMessage(`${data.playerName} was kicked from the lobby`, 'info');
+    currentPlayers = data.players;
+    updatePlayersList(data.players);
+    if (!gameScreen.classList.contains('hidden')) {
+        updatePlayersScores(data.players);
+    }
+});
+
+socket.on('chatMessage', (data) => {
+    addChatMessage(data);
+});
+
+socket.on('wordPacksUpdated', (data) => {
+    addGameMessage(`Word packs updated! Difficulties: ${data.difficulties.join(', ')}. Categories: ${data.categories.join(', ')}.`, 'info');
+});
+
+socket.on('settingsChanged', (data) => {
+    // Non-host players receive settings updates
+    if (!isHost) {
+        addGameMessage('Host changed word pack settings.', 'info');
+    }
 });
