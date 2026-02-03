@@ -1182,6 +1182,9 @@ socket.on('pong', () => {
     const latency = Date.now() - lastPingTime;
     lastServerPing = latency;
     
+    // Track previous quality for detecting lag spikes
+    const previousQuality = connectionQuality;
+    
     // Update connection quality based on latency
     if (latency < LAG_THRESHOLD_FAIR) {
         connectionQuality = 'good';
@@ -1192,6 +1195,11 @@ socket.on('pong', () => {
     }
     
     updateLagIndicator(connectionQuality);
+    
+    // Fault tolerance: Request timer resync after recovering from lag spike
+    if (previousQuality === 'poor' && connectionQuality !== 'poor' && currentLobbyId) {
+        socket.emit('requestTimerResync');
+    }
 });
 
 // Performance: Update lag indicator UI
@@ -1716,6 +1724,13 @@ socket.on('rejoinSuccess', (data) => {
         if (isHost) {
             endGameBtn.classList.remove('hidden');
         }
+        
+        // Fault tolerance: Sync timer with remaining time from server
+        if (data.drawTimeRemaining !== undefined) {
+            serverTimeRemaining = data.drawTimeRemaining;
+            lastServerTimeUpdate = Date.now();
+            startTimer(data.drawTimeRemaining);
+        }
     } else if (data.gameState === 'finished') {
         showScreen(lobbyScreen);
         if (isHost) {
@@ -1760,7 +1775,14 @@ socket.on('becameHost', () => {
 });
 
 socket.on('playerDisconnected', (data) => {
-    addGameMessage(`${data.playerName} disconnected`, 'info');
+    let message = `${data.playerName} disconnected`;
+    if (data.wasHost) {
+        message += ' (was host)';
+    }
+    if (data.wasSketcher) {
+        message += ' (was drawing)';
+    }
+    addGameMessage(message, 'warning');
     updatePlayersList(data.players);
     if (!gameScreen.classList.contains('hidden')) {
         updatePlayersScores(data.players);
@@ -1833,3 +1855,112 @@ socket.on('timerTick', (data) => {
         updateTimerDisplay(serverTimeRemaining);
     }
 });
+
+// Fault tolerance: Handle timer resync response
+socket.on('timerResync', (data) => {
+    if (typeof data.timeRemaining === 'number') {
+        serverTimeRemaining = data.timeRemaining;
+        lastServerTimeUpdate = Date.now();
+        
+        // Immediately update display with server time
+        updateTimerDisplay(serverTimeRemaining);
+        addGameMessage('Timer synced with server', 'info');
+    }
+});
+
+// Fault tolerance: Handle round skip notification
+socket.on('roundSkipped', (data) => {
+    stopTimer();
+    addGameMessage(`⚠️ Round skipped: ${data.reason}`, 'warning');
+    
+    // Clear canvas
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    drawingHistory = [];
+    canvasSnapshots = [];
+    
+    // Show lobby or waiting screen based on host status
+    showScreen(lobbyScreen);
+    if (isHost) {
+        startGameBtn.classList.remove('hidden');
+        lobbySettings.classList.remove('hidden');
+        waitingMessage.classList.add('hidden');
+        startGameBtn.textContent = 'Start Next Round';
+    } else {
+        startGameBtn.classList.add('hidden');
+        lobbySettings.classList.add('hidden');
+        waitingMessage.classList.remove('hidden');
+        waitingMessage.textContent = 'Waiting for host to start next round...';
+    }
+});
+
+// Fault tolerance: Handle host change notification
+socket.on('hostChanged', (data) => {
+    addGameMessage(`🔄 ${data.newHostName} is now the host`, 'info');
+    
+    // Check if we became the host
+    if (data.newHostId === myPlayerId) {
+        isHost = true;
+        sessionStorage.setItem('isHost', 'true');
+    }
+});
+
+// Fault tolerance: Handle player reconnection notification
+socket.on('playerReconnected', (data) => {
+    addGameMessage(`✅ ${data.playerName} reconnected`, 'info');
+    updatePlayersList(data.players);
+    if (!gameScreen.classList.contains('hidden')) {
+        updatePlayersScores(data.players);
+    }
+});
+
+// Fault tolerance: Handle full game state resync
+socket.on('gameStateResync', (data) => {
+    currentRound = data.currentRound || 1;
+    totalRounds = data.totalRounds || 3;
+    isSketcher = data.isSketcher;
+    
+    if (data.players) {
+        currentPlayers = data.players;
+        updatePlayersScores(currentPlayers);
+    }
+    
+    roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
+    
+    // Restore canvas state
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    drawingHistory = [];
+    if (data.drawingData && data.drawingData.length > 0) {
+        data.drawingData.forEach(stroke => {
+            if (stroke.type === 'line') {
+                drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+            } else if (stroke.type === 'shape') {
+                drawShape(stroke.shapeType, stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+            }
+        });
+        drawingHistory = [...data.drawingData];
+    }
+    
+    // Update timer
+    if (data.drawTimeRemaining && data.gameState === 'drawing') {
+        serverTimeRemaining = data.drawTimeRemaining;
+        lastServerTimeUpdate = Date.now();
+        startTimer(data.drawTimeRemaining);
+    }
+    
+    addGameMessage('Game state synced with server', 'info');
+});
+
+// Fault tolerance: Request resync on visibility change (tab becomes active)
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && currentLobbyId) {
+        // Request full state resync when tab becomes visible
+        socket.emit('requestGameStateResync');
+    }
+});
+
+// Fault tolerance: Request timer resync after network lag spike
+function requestTimerResyncIfNeeded() {
+    if (connectionQuality === 'poor' && currentLobbyId) {
+        socket.emit('requestTimerResync');
+    }
+}
