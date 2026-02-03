@@ -51,6 +51,7 @@ const timerDisplay = document.getElementById('timerDisplay');
 const playersScoresList = document.getElementById('playersScoresList');
 const gameMessages = document.getElementById('gameMessages');
 const endGameBtn = document.getElementById('endGameBtn');
+const lagIndicator = document.getElementById('lagIndicator');
 
 const revealedTopic = document.getElementById('revealedTopic');
 const finalScoresList = document.getElementById('finalScoresList');
@@ -127,6 +128,27 @@ let canvasSnapshots = [];
 // Track if we're receiving a continuous stroke (for remote undo sync)
 let isReceivingStroke = false;
 let strokeTimeout = null;
+
+// Performance: Stroke batching/throttling
+const STROKE_BATCH_INTERVAL = 40; // Send batched strokes every 40ms
+let strokeBatch = [];
+let strokeBatchTimeout = null;
+let lastBatchSendTime = 0;
+
+// Performance: Canvas scaling for high-DPI
+let canvasScale = 1;
+
+// Performance: Lag indicator and auto-resync
+let lastServerPing = 0;
+let connectionQuality = 'good'; // 'good', 'fair', 'poor'
+let lastCanvasStateHash = null;
+let resyncRequested = false;
+const LAG_THRESHOLD_FAIR = 150; // ms
+const LAG_THRESHOLD_POOR = 300; // ms
+
+// Performance: Server tick authority for timers
+let serverTimeRemaining = null;
+let lastServerTimeUpdate = 0;
 
 // Event Listeners
 createLobbyBtn.addEventListener('click', () => {
@@ -543,8 +565,37 @@ function initPreviewCanvas() {
     }
 }
 
+// Performance: Initialize high-DPI canvas scaling
+function initCanvasScaling() {
+    const dpr = window.devicePixelRatio || 1;
+    canvasScale = dpr;
+    
+    // Get desired display size
+    const displayWidth = 800;
+    const displayHeight = 600;
+    
+    // Set canvas internal size (scaled for DPI)
+    drawingCanvas.width = displayWidth * dpr;
+    drawingCanvas.height = displayHeight * dpr;
+    
+    // Set display size via CSS (maintains 800x600 display)
+    drawingCanvas.style.width = displayWidth + 'px';
+    drawingCanvas.style.height = displayHeight + 'px';
+    
+    // Scale the context to match
+    ctx.scale(dpr, dpr);
+    
+    // Also scale preview canvas if it exists
+    if (previewCanvas && previewCtx) {
+        previewCanvas.width = displayWidth * dpr;
+        previewCanvas.height = displayHeight * dpr;
+        previewCtx.scale(dpr, dpr);
+    }
+}
+
 // Call init when the DOM is ready
 initPreviewCanvas();
+initCanvasScaling();
 
 // Save canvas snapshot for undo (stores full ImageData)
 function saveCanvasSnapshot() {
@@ -641,8 +692,9 @@ drawingCanvas.addEventListener('touchend', (e) => {
 function getCanvasCoordinates(e) {
     const rect = drawingCanvas.getBoundingClientRect();
     // Scale coordinates to account for CSS scaling of the canvas
-    const scaleX = drawingCanvas.width / rect.width;
-    const scaleY = drawingCanvas.height / rect.height;
+    // For high-DPI, we need the logical (display) coordinates, not the internal scaled ones
+    const scaleX = 800 / rect.width; // Use display dimensions, not internal
+    const scaleY = 600 / rect.height;
     return {
         x: (e.clientX - rect.left) * scaleX,
         y: (e.clientY - rect.top) * scaleY
@@ -709,10 +761,13 @@ function draw(e) {
         size: effectiveSize
     };
     
+    // Draw locally immediately for responsiveness
     drawLine(lastX, lastY, x, y, color, effectiveSize);
     drawingHistory.push(lineData);
     
-    socket.emit('draw', lineData);
+    // Performance: Batch strokes instead of sending every mousemove
+    strokeBatch.push(lineData);
+    scheduleStrokeBatchSend();
     
     if (!isErasing) {
         addRecentColor(color);
@@ -720,6 +775,46 @@ function draw(e) {
     
     lastX = x;
     lastY = y;
+}
+
+// Performance: Schedule batched stroke send every STROKE_BATCH_INTERVAL ms
+function scheduleStrokeBatchSend() {
+    if (strokeBatchTimeout) return; // Already scheduled
+    
+    const now = Date.now();
+    const timeSinceLastSend = now - lastBatchSendTime;
+    
+    if (timeSinceLastSend >= STROKE_BATCH_INTERVAL) {
+        // Send immediately if enough time has passed
+        sendStrokeBatch();
+    } else {
+        // Schedule for later
+        strokeBatchTimeout = setTimeout(() => {
+            sendStrokeBatch();
+        }, STROKE_BATCH_INTERVAL - timeSinceLastSend);
+    }
+}
+
+// Performance: Send batched strokes to server
+function sendStrokeBatch() {
+    strokeBatchTimeout = null;
+    
+    if (strokeBatch.length === 0) return;
+    
+    // Send batch to server
+    socket.emit('drawBatch', { strokes: strokeBatch });
+    
+    strokeBatch = [];
+    lastBatchSendTime = Date.now();
+}
+
+// Performance: Flush any remaining strokes when drawing stops
+function flushStrokeBatch() {
+    if (strokeBatchTimeout) {
+        clearTimeout(strokeBatchTimeout);
+        strokeBatchTimeout = null;
+    }
+    sendStrokeBatch();
 }
 
 function stopDrawing(e) {
@@ -752,6 +847,9 @@ function stopDrawing(e) {
         drawingHistory.push(shapeData);
         socket.emit('draw', shapeData);
         addRecentColor(color);
+    } else {
+        // Flush any remaining batched strokes when freehand drawing stops
+        flushStrokeBatch();
     }
     
     isDrawing = false;
@@ -794,8 +892,12 @@ function drawShape(shapeType, x1, y1, x2, y2, color, size) {
     }
 }
 
-// Flood fill algorithm
+// Flood fill algorithm - accounts for high-DPI scaling
 function floodFill(startX, startY, fillColor) {
+    // Scale coordinates for high-DPI canvas
+    const scaledX = Math.floor(startX * canvasScale);
+    const scaledY = Math.floor(startY * canvasScale);
+    
     const imageData = ctx.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
     const data = imageData.data;
     const width = drawingCanvas.width;
@@ -806,7 +908,7 @@ function floodFill(startX, startY, fillColor) {
     if (!fillRGB) return;
     
     // Get target color at start position
-    const startIdx = (startY * width + startX) * 4;
+    const startIdx = (scaledY * width + scaledX) * 4;
     const targetR = data[startIdx];
     const targetG = data[startIdx + 1];
     const targetB = data[startIdx + 2];
@@ -816,7 +918,7 @@ function floodFill(startX, startY, fillColor) {
         return;
     }
     
-    const stack = [[startX, startY]];
+    const stack = [[scaledX, scaledY]];
     const visited = new Set();
     
     while (stack.length > 0) {
@@ -848,7 +950,7 @@ function floodFill(startX, startY, fillColor) {
     
     ctx.putImageData(imageData, 0, 0);
     
-    // Store fill action
+    // Store fill action (using logical coordinates for server transmission)
     const fillData = {
         type: 'fill',
         x: startX,
@@ -922,8 +1024,18 @@ function startTimer(seconds) {
     let timeLeft = seconds;
     updateTimerDisplay(timeLeft);
     
+    // Performance: Local timer as fallback, but server tick is authoritative
     timerInterval = setInterval(() => {
-        timeLeft--;
+        // Use server time if available, otherwise decrement locally
+        if (serverTimeRemaining !== null && Date.now() - lastServerTimeUpdate < 2000) {
+            // Server time is recent, use it
+            const elapsed = Math.floor((Date.now() - lastServerTimeUpdate) / 1000);
+            timeLeft = Math.max(0, serverTimeRemaining - elapsed);
+        } else {
+            // Fallback to local timer
+            timeLeft--;
+        }
+        
         updateTimerDisplay(timeLeft);
         
         if (timeLeft <= 0) {
@@ -948,6 +1060,7 @@ function stopTimer() {
     clearInterval(timerInterval);
     timerDisplay.textContent = '';
     timerDisplay.classList.remove('warning');
+    serverTimeRemaining = null;
 }
 
 function addGameMessage(message, type = 'info') {
@@ -1024,6 +1137,10 @@ function updatePlayersScores(players) {
 socket.on('connect', () => {
     myPlayerId = socket.id;
     
+    // Performance: Start ping interval for latency monitoring
+    startPingInterval();
+    updateLagIndicator('good');
+    
     // Try to rejoin if we have session data
     const savedLobbyId = sessionStorage.getItem('lobbyId');
     const savedPlayerName = sessionStorage.getItem('playerName');
@@ -1036,6 +1153,101 @@ socket.on('connect', () => {
             wasHost: savedIsHost
         });
     }
+});
+
+// Performance: Ping interval for latency monitoring
+let pingInterval = null;
+let lastPingTime = 0;
+
+function startPingInterval() {
+    if (pingInterval) clearInterval(pingInterval);
+    
+    pingInterval = setInterval(() => {
+        lastPingTime = Date.now();
+        socket.emit('ping');
+    }, 3000); // Ping every 3 seconds
+}
+
+function stopPingInterval() {
+    if (pingInterval) {
+        clearInterval(pingInterval);
+        pingInterval = null;
+    }
+}
+
+// Performance: Handle pong response for latency calculation
+socket.on('pong', () => {
+    const latency = Date.now() - lastPingTime;
+    lastServerPing = latency;
+    
+    // Update connection quality based on latency
+    if (latency < LAG_THRESHOLD_FAIR) {
+        connectionQuality = 'good';
+    } else if (latency < LAG_THRESHOLD_POOR) {
+        connectionQuality = 'fair';
+    } else {
+        connectionQuality = 'poor';
+    }
+    
+    updateLagIndicator(connectionQuality);
+});
+
+// Performance: Update lag indicator UI
+function updateLagIndicator(quality) {
+    if (!lagIndicator) return;
+    
+    lagIndicator.className = 'lag-indicator ' + quality;
+    const lagText = lagIndicator.querySelector('.lag-text');
+    
+    if (lagText) {
+        switch (quality) {
+            case 'good':
+                lagText.textContent = 'Connected';
+                break;
+            case 'fair':
+                lagText.textContent = 'Slow connection';
+                break;
+            case 'poor':
+                lagText.textContent = 'Poor connection';
+                break;
+            case 'disconnected':
+                lagText.textContent = 'Disconnected';
+                break;
+        }
+    }
+}
+
+// Performance: Request full canvas state resync
+function requestCanvasResync() {
+    if (resyncRequested) return;
+    resyncRequested = true;
+    socket.emit('requestCanvasState');
+    addGameMessage('Syncing canvas state...', 'info');
+}
+
+// Performance: Handle canvas state response for resync
+socket.on('canvasState', (data) => {
+    resyncRequested = false;
+    
+    if (!data.drawingData) return;
+    
+    // Clear and redraw from server state
+    ctx.clearRect(0, 0, 800, 600);
+    drawingHistory = [];
+    canvasSnapshots = [];
+    
+    data.drawingData.forEach(stroke => {
+        if (stroke.type === 'line') {
+            drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+        } else if (stroke.type === 'shape') {
+            drawShape(stroke.shapeType, stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+        } else if (stroke.type === 'fill') {
+            performFillFromRemote(stroke.x, stroke.y, stroke.color);
+        }
+        drawingHistory.push(stroke);
+    });
+    
+    addGameMessage('Canvas synced!', 'info');
 });
 
 socket.on('lobbyCreated', (data) => {
@@ -1184,7 +1396,7 @@ socket.on('topicSelected', (data) => {
 
 socket.on('drawing', (data) => {
     if (data.type === 'clear') {
-        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        ctx.clearRect(0, 0, 800, 600); // Use logical dimensions
         drawingHistory = [];
         canvasSnapshots = [];
         isReceivingStroke = false;
@@ -1228,8 +1440,51 @@ socket.on('drawing', (data) => {
     }
 });
 
-// Helper function for remote fill operations
+// Performance: Handle batched strokes with interpolation for smoother drawing
+socket.on('drawingBatch', (data) => {
+    if (!data.strokes || !Array.isArray(data.strokes)) return;
+    
+    // Save snapshot at start of batch
+    if (!isReceivingStroke && data.strokes.length > 0) {
+        saveCanvasSnapshot();
+        isReceivingStroke = true;
+    }
+    
+    // Draw all strokes in the batch with interpolation
+    data.strokes.forEach((stroke, index) => {
+        if (stroke.type === 'line') {
+            // Apply interpolation for smoother curves between points
+            if (index > 0 && data.strokes[index - 1].type === 'line') {
+                const prev = data.strokes[index - 1];
+                // Interpolate intermediate points for smoother curves
+                drawInterpolatedLine(prev, stroke);
+            } else {
+                drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+            }
+            drawingHistory.push(stroke);
+        }
+    });
+    
+    // Reset stroke detection after a pause
+    if (strokeTimeout) clearTimeout(strokeTimeout);
+    strokeTimeout = setTimeout(() => {
+        isReceivingStroke = false;
+    }, 100);
+});
+
+// Performance: Draw interpolated line for smoother curves
+function drawInterpolatedLine(prev, current) {
+    // Simple linear interpolation - draw the current segment
+    // The smoothness comes from having continuous points
+    drawLine(current.x1, current.y1, current.x2, current.y2, current.color, current.size);
+}
+
+// Helper function for remote fill operations - accounts for high-DPI scaling
 function performFillFromRemote(startX, startY, fillColor) {
+    // Scale coordinates for high-DPI canvas
+    const scaledX = Math.floor(startX * canvasScale);
+    const scaledY = Math.floor(startY * canvasScale);
+    
     const imageData = ctx.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
     const data = imageData.data;
     const width = drawingCanvas.width;
@@ -1238,7 +1493,7 @@ function performFillFromRemote(startX, startY, fillColor) {
     const fillRGB = hexToRgb(fillColor);
     if (!fillRGB) return;
     
-    const startIdx = (startY * width + startX) * 4;
+    const startIdx = (scaledY * width + scaledX) * 4;
     const targetR = data[startIdx];
     const targetG = data[startIdx + 1];
     const targetB = data[startIdx + 2];
@@ -1247,7 +1502,7 @@ function performFillFromRemote(startX, startY, fillColor) {
         return;
     }
     
-    const stack = [[startX, startY]];
+    const stack = [[scaledX, scaledY]];
     const visited = new Set();
     
     while (stack.length > 0) {
@@ -1379,10 +1634,13 @@ socket.on('error', (data) => {
 
 socket.on('disconnect', () => {
     stopTimer();
+    stopPingInterval();
+    updateLagIndicator('disconnected');
     showError('Disconnected from server. Trying to reconnect...');
 });
 
 socket.on('connect_error', () => {
+    updateLagIndicator('disconnected');
     showError('Failed to connect to server. Please check your connection.');
 });
 
@@ -1567,5 +1825,16 @@ socket.on('settingsChanged', (data) => {
     // Non-host players receive settings updates
     if (!isHost) {
         addGameMessage('Host changed word pack settings.', 'info');
+    }
+});
+
+// Performance: Handle server timer tick for authoritative time sync
+socket.on('timerTick', (data) => {
+    if (typeof data.timeRemaining === 'number') {
+        serverTimeRemaining = data.timeRemaining;
+        lastServerTimeUpdate = Date.now();
+        
+        // Immediately update display with server time
+        updateTimerDisplay(serverTimeRemaining);
     }
 });

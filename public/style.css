@@ -1180,3 +1180,50 @@ input[type="number"]:focus {
     background: linear-gradient(135deg, #f39c12 0%, #e67e22 100%);
     color: white;
 }
+
+/* Performance: Lag Indicator */
+.lag-indicator {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    background: white;
+    border-radius: 6px;
+    font-size: 0.85em;
+    margin-bottom: 10px;
+}
+
+.lag-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #27ae60;
+    transition: background-color 0.3s;
+}
+
+.lag-indicator.good .lag-dot {
+    background: #27ae60;
+}
+
+.lag-indicator.fair .lag-dot {
+    background: #f39c12;
+}
+
+.lag-indicator.poor .lag-dot {
+    background: #e74c3c;
+    animation: pulse-lag 1s infinite;
+}
+
+.lag-indicator.disconnected .lag-dot {
+    background: #95a5a6;
+}
+
+.lag-text {
+    color: #555;
+    font-weight: 500;
+}
+
+@keyframes pulse-lag {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+}

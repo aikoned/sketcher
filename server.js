@@ -298,6 +298,7 @@ function revealRandomLetter(lobby) {
 }
 
 // Start hint timer - reveals letters progressively during drawing time
+// Performance: Also sends authoritative timer ticks to clients
 function startHintTimer(lobby, totalTime) {
     const hintIntervals = [];
     
@@ -316,9 +317,22 @@ function startHintTimer(lobby, totalTime) {
     const startTime = Date.now();
     lobby.hintRevealed = []; // Initialize here to avoid repeated checks
     
+    // Performance: Track tick count for authoritative timer (send every 5 seconds)
+    let lastTickTime = 0;
+    const TICK_INTERVAL = 5000; // Send timer tick every 5 seconds
+    
     lobby.hintTimer = setInterval(() => {
         const elapsed = (Date.now() - startTime) / 1000;
-        const remaining = totalTime - elapsed;
+        const remaining = Math.max(0, totalTime - elapsed);
+        
+        // Performance: Send authoritative timer tick to clients periodically
+        const now = Date.now();
+        if (now - lastTickTime >= TICK_INTERVAL) {
+            lastTickTime = now;
+            io.to(lobby.id).emit('timerTick', {
+                timeRemaining: Math.floor(remaining)
+            });
+        }
         
         // Check if we should reveal a hint
         for (let i = 0; i < hintIntervals.length; i++) {
@@ -681,6 +695,69 @@ io.on('connection', (socket) => {
         }
         
         socket.broadcast.to(socket.lobbyId).emit('drawing', data);
+    });
+    
+    // Performance: Handle batched stroke data
+    socket.on('drawBatch', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby || lobby.currentSketcherId !== socket.id) return;
+        
+        if (!data.strokes || !Array.isArray(data.strokes)) return;
+        
+        const validStrokes = [];
+        
+        for (const stroke of data.strokes) {
+            if (!stroke || stroke.type !== 'line') continue;
+            
+            // Validate line data
+            if (typeof stroke.x1 !== 'number' || typeof stroke.y1 !== 'number' ||
+                typeof stroke.x2 !== 'number' || typeof stroke.y2 !== 'number' ||
+                typeof stroke.size !== 'number' || typeof stroke.color !== 'string') {
+                continue;
+            }
+            
+            // Validate coordinates are within canvas bounds
+            if (stroke.x1 < 0 || stroke.x1 > 800 || stroke.y1 < 0 || stroke.y1 > 600 ||
+                stroke.x2 < 0 || stroke.x2 > 800 || stroke.y2 < 0 || stroke.y2 > 600) {
+                continue;
+            }
+            
+            // Validate size is reasonable
+            if (stroke.size < 1 || stroke.size > 20) {
+                continue;
+            }
+            
+            // Validate color is a hex color
+            if (!/^#[0-9A-Fa-f]{6}$/.test(stroke.color)) {
+                continue;
+            }
+            
+            validStrokes.push(stroke);
+            
+            // Store in drawing data (limit to prevent memory issues)
+            if (lobby.drawingData.length < 10000) {
+                lobby.drawingData.push(stroke);
+            }
+        }
+        
+        if (validStrokes.length > 0) {
+            socket.broadcast.to(socket.lobbyId).emit('drawingBatch', { strokes: validStrokes });
+        }
+    });
+    
+    // Performance: Ping/pong for latency monitoring
+    socket.on('ping', () => {
+        socket.emit('pong');
+    });
+    
+    // Performance: Request canvas state for auto-resync
+    socket.on('requestCanvasState', () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        socket.emit('canvasState', {
+            drawingData: lobby.drawingData
+        });
     });
     
     socket.on('guess', (data) => {
