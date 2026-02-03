@@ -324,7 +324,7 @@ function playReplay(replayData) {
     const scaleY = replayCanvas.height / 600;
     
     let index = 0;
-    const speed = 20; // 2x speed (50ms / 2 = 25ms per action)
+    const speed = 20; // Fast playback - 20ms between actions (approximately 2x speed)
     
     function replayStep() {
         if (index >= replayData.length) {

@@ -297,23 +297,24 @@ function revealRandomLetter(lobby) {
     });
 }
 
-// Start hint timer - reveals letters at 30s, 15s, etc.
+// Start hint timer - reveals letters progressively during drawing time
 function startHintTimer(lobby, totalTime) {
     const hintIntervals = [];
     
     // Calculate hint reveal times based on draw time
-    // Reveal at 2/3, 1/2, 1/3 of remaining time
+    // Hints reveal when elapsed time reaches these percentages of total time
     if (totalTime >= 45) {
-        hintIntervals.push(Math.floor(totalTime * 0.67)); // ~30s remaining for 90s
+        hintIntervals.push(Math.floor(totalTime * 0.67)); // ~60s elapsed for 90s total (~30s remaining)
     }
     if (totalTime >= 30) {
-        hintIntervals.push(Math.floor(totalTime * 0.5)); // ~15s remaining for 30s
+        hintIntervals.push(Math.floor(totalTime * 0.5)); // ~45s elapsed for 90s total (~45s remaining)
     }
     if (totalTime >= 60) {
-        hintIntervals.push(Math.floor(totalTime * 0.33));
+        hintIntervals.push(Math.floor(totalTime * 0.33)); // ~30s elapsed for 90s total (~60s remaining)
     }
     
     const startTime = Date.now();
+    lobby.hintRevealed = []; // Initialize here to avoid repeated checks
     
     lobby.hintTimer = setInterval(() => {
         const elapsed = (Date.now() - startTime) / 1000;
@@ -324,7 +325,6 @@ function startHintTimer(lobby, totalTime) {
             const interval = hintIntervals[i];
             // If we just passed the interval threshold (within 1 second)
             if (remaining <= (totalTime - interval) && remaining > (totalTime - interval - 1)) {
-                if (!lobby.hintRevealed) lobby.hintRevealed = [];
                 if (!lobby.hintRevealed.includes(i)) {
                     lobby.hintRevealed.push(i);
                     revealRandomLetter(lobby);
