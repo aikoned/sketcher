@@ -1027,3 +1027,156 @@ input[type="number"]:focus {
         border-width: 1px;
     }
 }
+
+/* Word Packs Section */
+.word-packs-section {
+    margin-top: 20px;
+    padding-top: 15px;
+    border-top: 1px solid #ddd;
+}
+
+.word-packs-section h4 {
+    margin-bottom: 10px;
+    color: #555;
+}
+
+.checkbox-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.checkbox-group label {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-weight: normal;
+    cursor: pointer;
+}
+
+.checkbox-group input[type="checkbox"] {
+    width: 16px;
+    height: 16px;
+    cursor: pointer;
+}
+
+/* Chat Panel */
+.chat-panel {
+    background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
+    padding: 15px;
+    border-radius: 12px;
+    box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
+    width: 100%;
+    max-width: 800px;
+    margin-top: 15px;
+}
+
+.chat-panel h4 {
+    margin: 0 0 10px 0;
+    color: #555;
+    font-size: 1em;
+}
+
+.chat-messages {
+    min-height: 100px;
+    max-height: 150px;
+    overflow-y: auto;
+    background: white;
+    padding: 10px;
+    border-radius: 8px;
+    margin-bottom: 10px;
+}
+
+.chat-message {
+    padding: 6px 10px;
+    margin: 4px 0;
+    border-radius: 6px;
+    background: #f0f0f0;
+    font-size: 0.9em;
+}
+
+.chat-message .chat-author {
+    font-weight: bold;
+    color: #667eea;
+}
+
+.chat-message .chat-text {
+    color: #333;
+}
+
+.chat-input {
+    display: flex;
+    gap: 8px;
+}
+
+.chat-input input {
+    flex: 1;
+    padding: 10px;
+    border: 2px solid #ddd;
+    border-radius: 8px;
+    font-size: 14px;
+}
+
+.chat-input input:focus {
+    outline: none;
+    border-color: #667eea;
+}
+
+.chat-input .btn {
+    padding: 10px 15px;
+    font-size: 13px;
+}
+
+/* Replay Container */
+.replay-container {
+    margin: 20px auto;
+    text-align: center;
+    max-width: 450px;
+}
+
+.replay-container h3 {
+    margin-bottom: 15px;
+    text-align: center;
+}
+
+#replayCanvas {
+    border: 2px solid #333;
+    border-radius: 8px;
+    background: white;
+    display: block;
+    margin: 0 auto 15px;
+}
+
+/* Kick Button */
+.kick-btn {
+    background: #e74c3c;
+    color: white;
+    border: none;
+    padding: 4px 8px;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 11px;
+    margin-left: 8px;
+}
+
+.kick-btn:hover {
+    background: #c0392b;
+}
+
+/* Player list item with kick button */
+#playersListItems li,
+#playersScoresList li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.player-name {
+    flex: 1;
+}
+
+/* Rate limited / anti-cheese message */
+.game-message.warning {
+    background: linear-gradient(135deg, #f39c12 0%, #e67e22 100%);
+    color: white;
+}

@@ -48,6 +48,30 @@
                     <input type="number" id="drawTimeInput" min="30" max="300" value="90" step="1">
                 </div>
                 
+                <!-- Word Pack Settings -->
+                <div class="word-packs-section">
+                    <h4>Word Packs</h4>
+                    <div class="setting-group">
+                        <label>Difficulty:</label>
+                        <div class="checkbox-group">
+                            <label><input type="checkbox" id="diffEasy" checked> Easy</label>
+                            <label><input type="checkbox" id="diffMedium" checked> Medium</label>
+                            <label><input type="checkbox" id="diffHard"> Hard</label>
+                        </div>
+                    </div>
+                    <div class="setting-group">
+                        <label>Categories:</label>
+                        <div class="checkbox-group">
+                            <label><input type="checkbox" id="catGeneral" checked> General</label>
+                            <label><input type="checkbox" id="catAnimals"> Animals</label>
+                            <label><input type="checkbox" id="catFood"> Food</label>
+                            <label><input type="checkbox" id="catGaming"> Gaming</label>
+                            <label><input type="checkbox" id="catAnime"> Anime</label>
+                        </div>
+                    </div>
+                    <button id="saveWordPacksBtn" class="btn btn-secondary">Save Word Packs</button>
+                </div>
+                
                 <!-- Custom Words Section -->
                 <div class="custom-words-section">
                     <h4>Custom Words (Optional)</h4>
@@ -145,6 +169,16 @@
                     </div>
                     
                     <div id="gameMessages" class="game-messages"></div>
+                    
+                    <!-- Chat Panel -->
+                    <div id="chatPanel" class="chat-panel">
+                        <h4>💬 Chat</h4>
+                        <div id="chatMessages" class="chat-messages"></div>
+                        <div class="chat-input">
+                            <input type="text" id="chatField" placeholder="Type a message..." maxlength="200">
+                            <button id="sendChatBtn" class="btn btn-secondary">Send</button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </div>
@@ -155,6 +189,14 @@
             <div id="roundEndInfo">
                 <p>The word was: <strong id="revealedTopic"></strong></p>
             </div>
+            
+            <!-- Replay Canvas -->
+            <div id="replayContainer" class="replay-container">
+                <h3>📹 Drawing Replay</h3>
+                <canvas id="replayCanvas" width="400" height="300"></canvas>
+                <button id="playReplayBtn" class="btn btn-secondary">▶️ Play Replay</button>
+            </div>
+            
             <div id="finalScores">
                 <h3>Scores:</h3>
                 <ul id="finalScoresList"></ul>
