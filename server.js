@@ -26,6 +26,58 @@ const lobbies = new Map();
 // Performance: Server timer tick interval (broadcast authoritative time every N ms)
 const TIMER_TICK_INTERVAL = 5000;
 
+// Fault tolerance: Reconnection grace period in milliseconds (time to reconnect before full removal)
+const RECONNECTION_GRACE_PERIOD_MS = 30000;
+
+// Fault tolerance: Round state snapshot for rollback capability
+function createRoundStateSnapshot(lobby) {
+    return {
+        gameState: lobby.gameState,
+        currentSketcherId: lobby.currentSketcherId,
+        currentTopic: lobby.currentTopic,
+        topicChoices: [...lobby.topicChoices],
+        drawingData: [...lobby.drawingData],
+        guesses: [...lobby.guesses],
+        roundStartTime: lobby.roundStartTime,
+        currentRound: lobby.currentRound,
+        revealedIndices: [...lobby.revealedIndices],
+        currentHint: lobby.currentHint,
+        playerScores: new Map(Array.from(lobby.players.entries()).map(([id, p]) => [id, p.score])),
+        playerGuessStatus: new Map(Array.from(lobby.players.entries()).map(([id, p]) => [id, p.hasGuessed]))
+    };
+}
+
+// Fault tolerance: Restore round state from snapshot
+function restoreRoundState(lobby, snapshot) {
+    lobby.gameState = snapshot.gameState;
+    lobby.currentSketcherId = snapshot.currentSketcherId;
+    lobby.currentTopic = snapshot.currentTopic;
+    lobby.topicChoices = [...snapshot.topicChoices];
+    lobby.drawingData = [...snapshot.drawingData];
+    lobby.guesses = [...snapshot.guesses];
+    lobby.roundStartTime = snapshot.roundStartTime;
+    lobby.currentRound = snapshot.currentRound;
+    lobby.revealedIndices = [...snapshot.revealedIndices];
+    lobby.currentHint = snapshot.currentHint;
+    
+    // Restore scores
+    for (const [id, score] of snapshot.playerScores) {
+        const player = lobby.players.get(id);
+        if (player) {
+            player.score = score;
+            lobby.scores.set(id, score);
+        }
+    }
+    
+    // Restore guess status
+    for (const [id, hasGuessed] of snapshot.playerGuessStatus) {
+        const player = lobby.players.get(id);
+        if (player) {
+            player.hasGuessed = hasGuessed;
+        }
+    }
+}
+
 // Word packs system with difficulty and categories
 const wordPacks = {
     easy: {
@@ -186,7 +238,11 @@ function createLobby(lobbyId, creatorId, creatorName) {
         lastGuessTime: new Map(),
         guessRateLimitMs: 400, // 400ms between guesses
         // Chat messages
-        chatMessages: []
+        chatMessages: [],
+        // Fault tolerance: Round state snapshot for rollback
+        roundStateSnapshot: null,
+        // Fault tolerance: Track disconnection timeouts
+        disconnectionTimeouts: new Map()
     };
     
     lobby.players.set(creatorId, {
@@ -263,6 +319,9 @@ function startRound(lobby) {
     lobby.players.forEach(player => {
         player.hasGuessed = false;
     });
+    
+    // Fault tolerance: Save round state snapshot for potential rollback
+    lobby.roundStateSnapshot = createRoundStateSnapshot(lobby);
 }
 
 // Generate hint string with revealed letters
@@ -414,6 +473,173 @@ function endRound(lobby, forceEnd = false) {
         lobby.sketcherOrder = [];
         lobby.shouldResetScores = true;
     }
+    
+    // Clear the round state snapshot after round ends
+    lobby.roundStateSnapshot = null;
+}
+
+// Fault tolerance: Gracefully skip round when drawer disconnects during choosing
+function skipRoundGracefully(lobby, reason = 'Drawer left during choosing phase') {
+    // Clear any existing timers
+    if (lobby.roundTimer) {
+        clearTimeout(lobby.roundTimer);
+        lobby.roundTimer = null;
+    }
+    if (lobby.hintTimer) {
+        clearInterval(lobby.hintTimer);
+        lobby.hintTimer = null;
+    }
+    
+    // Notify all players about round skip
+    io.to(lobby.id).emit('roundSkipped', {
+        reason: reason,
+        currentRound: lobby.currentRound,
+        totalRounds: lobby.totalRounds
+    });
+    
+    // Set state to finished so host can start next round
+    lobby.gameState = 'finished';
+    lobby.currentTopic = null;
+    lobby.drawingData = [];
+    lobby.guesses = [];
+    
+    // Clear the round state snapshot
+    lobby.roundStateSnapshot = null;
+}
+
+// Fault tolerance: Transfer host to another player during active game
+// Uses first connected player in insertion order (join order) for deterministic selection
+function transferHostMidGame(lobby, oldHostId) {
+    // Find a connected (non-disconnected) player to be new host
+    // Map maintains insertion order, so first match is the earliest joined player
+    let newHostId = null;
+    for (const [id, player] of lobby.players) {
+        if (id !== oldHostId && !player.disconnected) {
+            newHostId = id;
+            break;
+        }
+    }
+    
+    if (!newHostId) {
+        // No connected players left, lobby will be cleaned up
+        return null;
+    }
+    
+    lobby.hostId = newHostId;
+    
+    // Get the socket for the new host and update their flags
+    const newHostSocket = io.sockets.sockets.get(newHostId);
+    if (newHostSocket) {
+        newHostSocket.isHost = true;
+        
+        // Notify the new host
+        io.to(newHostId).emit('becameHost', {
+            reason: 'Previous host disconnected'
+        });
+    }
+    
+    // Notify all players about the host change
+    const newHostPlayer = lobby.players.get(newHostId);
+    io.to(lobby.id).emit('hostChanged', {
+        newHostId: newHostId,
+        newHostName: newHostPlayer ? newHostPlayer.name : 'Player'
+    });
+    
+    return newHostId;
+}
+
+// Fault tolerance: Handle player disconnection with proper cleanup
+function handlePlayerDisconnection(lobby, socket, lobbyId) {
+    const player = lobby.players.get(socket.id);
+    if (!player) return;
+    
+    // Mark player as disconnected
+    player.disconnected = true;
+    player.disconnectedAt = Date.now();
+    
+    const wasHost = lobby.hostId === socket.id;
+    const wasSketcher = lobby.currentSketcherId === socket.id;
+    
+    // Emit immediate feedback
+    io.to(lobbyId).emit('playerDisconnected', {
+        playerId: socket.id,
+        playerName: socket.playerName,
+        players: Array.from(lobby.players.values()),
+        wasHost: wasHost,
+        wasSketcher: wasSketcher
+    });
+    
+    // Handle host disconnection mid-game
+    if (wasHost) {
+        const newHostId = transferHostMidGame(lobby, socket.id);
+        if (!newHostId) {
+            // No one left, lobby will be cleaned up by timeout
+            return;
+        }
+    }
+    
+    // Handle sketcher disconnection during active round
+    if (wasSketcher && (lobby.gameState === 'choosing' || lobby.gameState === 'drawing')) {
+        if (lobby.gameState === 'choosing') {
+            // Sketcher left during choosing - gracefully skip round
+            skipRoundGracefully(lobby, `${socket.playerName} (drawer) disconnected before choosing a word`);
+        } else {
+            // Sketcher left during drawing - end round early
+            endRound(lobby);
+        }
+    }
+    
+    // Set timeout for full removal if player doesn't reconnect
+    const timeoutId = setTimeout(() => {
+        handlePlayerRemovalAfterTimeout(lobbyId, socket.id, socket.playerName);
+    }, RECONNECTION_GRACE_PERIOD_MS);
+    
+    // Store timeout ID for potential cancellation on reconnect
+    lobby.disconnectionTimeouts.set(socket.id, timeoutId);
+}
+
+// Fault tolerance: Remove player after timeout expires
+function handlePlayerRemovalAfterTimeout(lobbyId, playerId, playerName) {
+    const currentLobby = lobbies.get(lobbyId);
+    if (!currentLobby) return;
+    
+    const currentPlayer = currentLobby.players.get(playerId);
+    if (!currentPlayer || !currentPlayer.disconnected) return;
+    
+    // Remove disconnection timeout tracking
+    currentLobby.disconnectionTimeouts.delete(playerId);
+    
+    // Remove player
+    currentLobby.players.delete(playerId);
+    currentLobby.scores.delete(playerId);
+    
+    if (currentLobby.players.size === 0) {
+        // Clean up empty lobby
+        if (currentLobby.roundTimer) {
+            clearTimeout(currentLobby.roundTimer);
+        }
+        if (currentLobby.hintTimer) {
+            clearInterval(currentLobby.hintTimer);
+        }
+        lobbies.delete(lobbyId);
+    } else {
+        io.to(lobbyId).emit('playerLeft', {
+            players: Array.from(currentLobby.players.values())
+        });
+    }
+}
+
+// Fault tolerance: Resync timer state to all clients
+function resyncTimerToClients(lobby) {
+    if (!lobby.roundStartTime || lobby.gameState !== 'drawing') return;
+    
+    const elapsed = Math.floor((Date.now() - lobby.roundStartTime) / 1000);
+    const remaining = Math.max(0, lobby.drawTime - elapsed);
+    
+    io.to(lobby.id).emit('timerResync', {
+        timeRemaining: remaining,
+        serverTime: Date.now()
+    });
 }
 
 io.on('connection', (socket) => {
@@ -762,6 +988,47 @@ io.on('connection', (socket) => {
         });
     });
     
+    // Fault tolerance: Request timer resync from server
+    socket.on('requestTimerResync', () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        if (lobby.gameState === 'drawing' && lobby.roundStartTime) {
+            const elapsed = Math.floor((Date.now() - lobby.roundStartTime) / 1000);
+            const remaining = Math.max(0, lobby.drawTime - elapsed);
+            
+            socket.emit('timerResync', {
+                timeRemaining: remaining,
+                serverTime: Date.now()
+            });
+        }
+    });
+    
+    // Fault tolerance: Request full game state resync
+    socket.on('requestGameStateResync', () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        let drawTimeRemaining = lobby.drawTime;
+        if (lobby.gameState === 'drawing' && lobby.roundStartTime) {
+            const elapsed = Math.floor((Date.now() - lobby.roundStartTime) / 1000);
+            drawTimeRemaining = Math.max(0, lobby.drawTime - elapsed);
+        }
+        
+        socket.emit('gameStateResync', {
+            gameState: lobby.gameState,
+            currentRound: lobby.currentRound,
+            totalRounds: lobby.totalRounds,
+            players: Array.from(lobby.players.values()),
+            isSketcher: lobby.currentSketcherId === socket.id,
+            currentTopic: lobby.currentSketcherId === socket.id ? lobby.currentTopic : null,
+            wordHint: lobby.currentHint || (lobby.currentTopic ? lobby.currentTopic.split('').map(char => char === ' ' ? ' ' : '_').join('') : null),
+            drawingData: lobby.drawingData,
+            drawTimeRemaining: drawTimeRemaining,
+            serverTime: Date.now()
+        });
+    });
+    
     socket.on('guess', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
         if (!lobby || lobby.currentSketcherId === socket.id) return;
@@ -1083,6 +1350,13 @@ io.on('connection', (socket) => {
         const wasHost = data.wasHost && lobby.hostId === existingPlayer?.id;
         
         if (existingPlayer) {
+            // Fault tolerance: Cancel the disconnection timeout
+            const existingTimeout = lobby.disconnectionTimeouts.get(existingPlayer.id);
+            if (existingTimeout) {
+                clearTimeout(existingTimeout);
+                lobby.disconnectionTimeouts.delete(existingPlayer.id);
+            }
+            
             // Remove old player entry
             lobby.players.delete(existingPlayer.id);
             lobby.scores.delete(existingPlayer.id);
@@ -1092,12 +1366,20 @@ io.on('connection', (socket) => {
                 lobby.currentSketcherId = socket.id;
             }
             
-            // Preserve score
+            // Update sketcher order if needed
+            const orderIdx = lobby.sketcherOrder.indexOf(existingPlayer.id);
+            if (orderIdx !== -1) {
+                lobby.sketcherOrder[orderIdx] = socket.id;
+            }
+            
+            // Preserve score and clear disconnected flag
             lobby.players.set(socket.id, {
                 id: socket.id,
                 name: playerName,
                 score: existingPlayer.player.score,
-                hasGuessed: existingPlayer.player.hasGuessed
+                hasGuessed: existingPlayer.player.hasGuessed,
+                disconnected: false,
+                disconnectedAt: null
             });
             lobby.scores.set(socket.id, existingPlayer.player.score);
             
@@ -1126,6 +1408,13 @@ io.on('connection', (socket) => {
         socket.playerName = playerName;
         socket.isHost = lobby.hostId === socket.id;
         
+        // Calculate remaining draw time if in drawing state
+        let drawTimeRemaining = lobby.drawTime;
+        if (lobby.gameState === 'drawing' && lobby.roundStartTime) {
+            const elapsed = Math.floor((Date.now() - lobby.roundStartTime) / 1000);
+            drawTimeRemaining = Math.max(0, lobby.drawTime - elapsed);
+        }
+        
         // Send appropriate response based on game state
         socket.emit('rejoinSuccess', {
             lobbyId: data.lobbyId,
@@ -1136,13 +1425,17 @@ io.on('connection', (socket) => {
             totalRounds: lobby.totalRounds,
             isSketcher: lobby.currentSketcherId === socket.id,
             currentTopic: lobby.currentSketcherId === socket.id ? lobby.currentTopic : null,
-            wordHint: lobby.currentTopic ? lobby.currentTopic.split('').map(char => char === ' ' ? ' ' : '_').join('') : null,
+            wordHint: lobby.currentHint || (lobby.currentTopic ? lobby.currentTopic.split('').map(char => char === ' ' ? ' ' : '_').join('') : null),
             drawingData: lobby.drawingData,
-            drawTime: lobby.drawTime
+            drawTime: lobby.drawTime,
+            drawTimeRemaining: drawTimeRemaining,
+            serverTime: Date.now()
         });
         
-        // Notify other players
-        io.to(data.lobbyId).emit('playerJoined', {
+        // Notify other players about reconnection
+        io.to(data.lobbyId).emit('playerReconnected', {
+            playerId: socket.id,
+            playerName: playerName,
             players: Array.from(lobby.players.values())
         });
     });
@@ -1153,49 +1446,8 @@ io.on('connection', (socket) => {
         if (socket.lobbyId) {
             const lobby = lobbies.get(socket.lobbyId);
             if (lobby) {
-                // Don't immediately remove the player - keep them for potential reconnection
-                // But mark them as disconnected (we'll clean up via a timeout in production)
-                const player = lobby.players.get(socket.id);
-                if (player) {
-                    player.disconnected = true;
-                    player.disconnectedAt = Date.now();
-                }
-                
-                // For now, still emit player left for immediate feedback
-                // The player can rejoin if they reconnect quickly
-                io.to(socket.lobbyId).emit('playerDisconnected', {
-                    playerId: socket.id,
-                    playerName: socket.playerName,
-                    players: Array.from(lobby.players.values())
-                });
-                
-                // Set a timeout to fully remove player if they don't reconnect
-                setTimeout(() => {
-                    const currentLobby = lobbies.get(socket.lobbyId);
-                    if (currentLobby) {
-                        const currentPlayer = currentLobby.players.get(socket.id);
-                        if (currentPlayer && currentPlayer.disconnected) {
-                            currentLobby.players.delete(socket.id);
-                            
-                            if (currentLobby.players.size === 0) {
-                                if (currentLobby.roundTimer) {
-                                    clearTimeout(currentLobby.roundTimer);
-                                }
-                                lobbies.delete(socket.lobbyId);
-                            } else {
-                                io.to(socket.lobbyId).emit('playerLeft', {
-                                    players: Array.from(currentLobby.players.values())
-                                });
-                                
-                                // If sketcher left during game, end round
-                                if (currentLobby.currentSketcherId === socket.id && 
-                                    (currentLobby.gameState === 'choosing' || currentLobby.gameState === 'drawing')) {
-                                    endRound(currentLobby);
-                                }
-                            }
-                        }
-                    }
-                }, 30000); // 30 second timeout for reconnection
+                // Use the fault tolerance handler
+                handlePlayerDisconnection(lobby, socket, socket.lobbyId);
             }
         }
     });
