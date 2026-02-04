@@ -70,6 +70,7 @@
                         </div>
                     </div>
                     <button id="saveWordPacksBtn" class="btn btn-secondary">Save Word Packs</button>
+                    <span id="wordPacksStatus" class="save-status hidden">✓ Saved</span>
                 </div>
                 
                 <!-- Custom Words Section -->
@@ -81,6 +82,7 @@
                         <input type="checkbox" id="useCustomWordsOnly">
                     </div>
                     <button id="saveCustomWordsBtn" class="btn btn-secondary">Save Words</button>
+                    <span id="customWordsStatus" class="save-status hidden">✓ Saved</span>
                 </div>
             </div>
             
@@ -167,22 +169,21 @@
                     
                     <canvas id="drawingCanvas" width="800" height="600"></canvas>
                     
-                    <div id="guessInput" class="guess-input hidden">
-                        <input type="text" id="guessField" placeholder="Type your guess here...">
-                        <button id="submitGuessBtn" class="btn btn-primary">Guess</button>
-                    </div>
-                    
-                    <div id="gameMessages" class="game-messages"></div>
-                    
-                    <!-- Chat Panel -->
+                    <!-- Combined Chat and Guessing Panel -->
                     <div id="chatPanel" class="chat-panel">
-                        <h4>💬 Chat</h4>
+                        <h4>💬 Chat & Guesses</h4>
                         <div id="chatMessages" class="chat-messages"></div>
-                        <div class="chat-input">
+                        <div id="guessInput" class="chat-input hidden">
+                            <input type="text" id="guessField" placeholder="Type your guess..." maxlength="100">
+                            <button id="submitGuessBtn" class="btn btn-primary">Guess</button>
+                        </div>
+                        <div id="chatInputContainer" class="chat-input">
                             <input type="text" id="chatField" placeholder="Type a message..." maxlength="200">
                             <button id="sendChatBtn" class="btn btn-secondary">Send</button>
                         </div>
                     </div>
+                    
+                    <div id="gameMessages" class="game-messages hidden"></div>
                 </div>
             </div>
         </div>
