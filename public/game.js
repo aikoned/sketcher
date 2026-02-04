@@ -264,10 +264,16 @@ if (saveCustomWordsBtn) {
             words: words,
             useCustomWordsOnly: useCustomWordsOnly.checked
         });
+        
+        // Show confirmation status (customWordsStatus will be defined below)
+        if (customWordsStatus) showSaveStatus(customWordsStatus);
     });
 }
 
 // Word packs
+const wordPacksStatus = document.getElementById('wordPacksStatus');
+const customWordsStatus = document.getElementById('customWordsStatus');
+
 if (saveWordPacksBtn) {
     saveWordPacksBtn.addEventListener('click', () => {
         const difficulties = [];
@@ -286,7 +292,20 @@ if (saveWordPacksBtn) {
             difficulties: difficulties,
             categories: categories
         });
+        
+        // Show confirmation status
+        showSaveStatus(wordPacksStatus);
     });
+}
+
+// Helper function to show save confirmation
+function showSaveStatus(statusElement) {
+    if (!statusElement) return;
+    statusElement.classList.remove('hidden');
+    // Hide after 2 seconds
+    setTimeout(() => {
+        statusElement.classList.add('hidden');
+    }, 2000);
 }
 
 // Chat
@@ -315,7 +334,30 @@ function addChatMessage(data) {
     
     const messageDiv = document.createElement('div');
     messageDiv.className = 'chat-message';
+    
+    // Add message type class if specified
+    if (data.messageType) {
+        messageDiv.classList.add(data.messageType);
+    }
+    
     messageDiv.innerHTML = `<span class="chat-author">${escapeHtml(data.playerName)}:</span> <span class="chat-text">${escapeHtml(data.message)}</span>`;
+    chatMessages.appendChild(messageDiv);
+    
+    // Limit messages
+    while (chatMessages.children.length > 50) {
+        chatMessages.removeChild(chatMessages.firstChild);
+    }
+    
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+// Add system message to chat (for correct guesses, announcements, etc.)
+function addSystemChatMessage(message, messageType = 'system') {
+    if (!chatMessages) return;
+    
+    const messageDiv = document.createElement('div');
+    messageDiv.className = `chat-message ${messageType}`;
+    messageDiv.innerHTML = `<span class="chat-text">${escapeHtml(message)}</span>`;
     chatMessages.appendChild(messageDiv);
     
     // Limit messages
@@ -1347,7 +1389,8 @@ socket.on('roundStarted', (data) => {
         guessInput.classList.remove('hidden');
         currentSketcherInfo.textContent = 'Waiting for sketcher to choose a topic...';
         topicInfo.textContent = '';
-        gameMessages.innerHTML = '';
+        // Clear chat messages for new round
+        if (chatMessages) chatMessages.innerHTML = '';
         
         // Show end game button only for host
         if (isHost) {
@@ -1371,7 +1414,8 @@ socket.on('topicChoices', (data) => {
             guessInput.classList.add('hidden');
             currentSketcherInfo.textContent = 'You are the sketcher!';
             topicInfo.innerHTML = `<strong>Draw: ${topic}</strong>`;
-            gameMessages.innerHTML = '';
+            // Clear chat messages for new round
+            if (chatMessages) chatMessages.innerHTML = '';
             ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
             drawingHistory = [];
             canvasSnapshots = [];
@@ -1553,7 +1597,8 @@ function performFillFromRemote(startX, startY, fillColor) {
 }
 
 socket.on('correctGuess', (data) => {
-    addGameMessage(`${data.playerName} guessed correctly! (+${data.points} pts)`, 'correct');
+    // Add to chat as a system message announcement
+    addSystemChatMessage(`🎉 ${data.playerName} guessed the word! (+${data.points} pts)`, 'correct-guess');
     
     // Update scores display
     if (data.players) {
@@ -1569,8 +1614,12 @@ socket.on('correctGuess', (data) => {
     }
 });
 
-socket.on('wrongGuess', () => {
-    addGameMessage('Wrong guess, try again!', 'wrong');
+socket.on('wrongGuess', (data) => {
+    // Add wrong guess to chat so everyone can see it (already handled by server broadcast)
+    // Local feedback only
+    if (data && data.guess) {
+        // This is handled by the server broadcast 'guessAttempt' event
+    }
 });
 
 socket.on('roundEnded', (data) => {
@@ -1851,14 +1900,24 @@ socket.on('chatMessage', (data) => {
     addChatMessage(data);
 });
 
+// Handle guess attempts that get broadcast to all players
+socket.on('guessAttempt', (data) => {
+    // Add guess to chat with the guess type styling
+    addChatMessage({
+        playerName: data.playerName,
+        message: data.guess,
+        messageType: 'guess'
+    });
+});
+
 socket.on('wordPacksUpdated', (data) => {
-    addGameMessage(`Word packs updated! Difficulties: ${data.difficulties.join(', ')}. Categories: ${data.categories.join(', ')}.`, 'info');
+    addSystemChatMessage(`Word packs updated! Difficulties: ${data.difficulties.join(', ')}. Categories: ${data.categories.join(', ')}.`, 'system');
 });
 
 socket.on('settingsChanged', (data) => {
     // Non-host players receive settings updates
     if (!isHost) {
-        addGameMessage('Host changed word pack settings.', 'info');
+        addSystemChatMessage('Host changed word pack settings.', 'system');
     }
 });
 

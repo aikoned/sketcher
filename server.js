@@ -157,6 +157,51 @@ function isGuessTooClose(guess, answer) {
     return false;
 }
 
+// Check if guess contains the answer (for spoiler detection)
+function containsAnswer(guess, answer) {
+    // Normalize both for comparison
+    const normalizedGuess = guess.toLowerCase().replace(/\s+/g, '');
+    const normalizedAnswer = answer.toLowerCase().replace(/\s+/g, '');
+    
+    // Check if the guess contains the answer as a substring
+    if (normalizedGuess.includes(normalizedAnswer)) {
+        return true;
+    }
+    
+    // Check individual words in multi-word answers
+    const answerWords = answer.toLowerCase().split(/\s+/);
+    for (const word of answerWords) {
+        if (word.length >= 3 && normalizedGuess.includes(word)) {
+            return true;
+        }
+    }
+    
+    return false;
+}
+
+// Censor a word by replacing letters with #
+function censorWord(guess, answer) {
+    const answerLower = answer.toLowerCase();
+    const answerWords = answerLower.split(/\s+/);
+    let result = guess;
+    
+    // Replace matching words with # characters
+    for (const word of answerWords) {
+        if (word.length >= 3) {
+            // Create regex that matches the word case-insensitively
+            const regex = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+            result = result.replace(regex, '#'.repeat(word.length));
+        }
+    }
+    
+    // If the entire answer (without spaces) appears, censor it too
+    const answerNoSpaces = answerLower.replace(/\s+/g, '');
+    const regexNoSpaces = new RegExp(answerNoSpaces.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+    result = result.replace(regexNoSpaces, '#'.repeat(answerNoSpaces.length));
+    
+    return result;
+}
+
 function getRandomTopics(count = 3, lobby = null) {
     // Build word pool based on selected packs
     let wordPool = [];
@@ -1052,6 +1097,7 @@ io.on('connection', (socket) => {
         lobby.lastGuessTime.set(socket.id, now);
         
         const guess = data.guess.trim().replace(/\s+/g, ' ').toLowerCase();
+        const rawGuess = data.guess.trim().replace(/\s+/g, ' '); // Keep original casing for display
         const correctAnswer = lobby.currentTopic.trim().replace(/\s+/g, ' ').toLowerCase();
         
         // Anti-cheese: check if guess is too close but not exact
@@ -1095,7 +1141,22 @@ io.on('connection', (socket) => {
                 endRound(lobby);
             }
         } else {
-            socket.emit('wrongGuess');
+            // Wrong guess - broadcast to all players in chat
+            // Censor if the guess contains the answer (spoiler attempt)
+            let displayGuess = rawGuess;
+            if (containsAnswer(guess, correctAnswer)) {
+                displayGuess = censorWord(rawGuess, lobby.currentTopic);
+            }
+            
+            // Broadcast wrong guess to all players
+            io.to(socket.lobbyId).emit('guessAttempt', {
+                playerId: socket.id,
+                playerName: player.name,
+                guess: displayGuess
+            });
+            
+            // Also send specific feedback to the guesser
+            socket.emit('wrongGuess', { guess: rawGuess });
         }
     });
     
