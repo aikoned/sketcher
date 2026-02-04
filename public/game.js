@@ -116,6 +116,7 @@ let currentPlayers = [];
 let drawingHistory = []; // For undo functionality
 let recentColors = []; // Track recent colors used
 const MAX_RECENT_COLORS = 8;
+const MAX_CHAT_MESSAGES = 50; // Maximum number of messages to keep in chat
 let isReplayPlaying = false; // Replay state
 
 // Canvas for shape preview (overlay)
@@ -252,6 +253,20 @@ if (leaveLobbyBtn) {
     });
 }
 
+// Status indicators for save confirmations
+const wordPacksStatus = document.getElementById('wordPacksStatus');
+const customWordsStatus = document.getElementById('customWordsStatus');
+
+// Helper function to show save confirmation
+function showSaveStatus(statusElement) {
+    if (!statusElement) return;
+    statusElement.classList.remove('hidden');
+    // Hide after 2 seconds
+    setTimeout(() => {
+        statusElement.classList.add('hidden');
+    }, 2000);
+}
+
 // Custom words
 if (saveCustomWordsBtn) {
     saveCustomWordsBtn.addEventListener('click', () => {
@@ -265,15 +280,12 @@ if (saveCustomWordsBtn) {
             useCustomWordsOnly: useCustomWordsOnly.checked
         });
         
-        // Show confirmation status (customWordsStatus will be defined below)
-        if (customWordsStatus) showSaveStatus(customWordsStatus);
+        // Show confirmation status
+        showSaveStatus(customWordsStatus);
     });
 }
 
 // Word packs
-const wordPacksStatus = document.getElementById('wordPacksStatus');
-const customWordsStatus = document.getElementById('customWordsStatus');
-
 if (saveWordPacksBtn) {
     saveWordPacksBtn.addEventListener('click', () => {
         const difficulties = [];
@@ -298,16 +310,6 @@ if (saveWordPacksBtn) {
     });
 }
 
-// Helper function to show save confirmation
-function showSaveStatus(statusElement) {
-    if (!statusElement) return;
-    statusElement.classList.remove('hidden');
-    // Hide after 2 seconds
-    setTimeout(() => {
-        statusElement.classList.add('hidden');
-    }, 2000);
-}
-
 // Chat
 if (sendChatBtn) {
     sendChatBtn.addEventListener('click', sendChatMessage);
@@ -329,6 +331,17 @@ function sendChatMessage() {
     chatField.value = '';
 }
 
+// Helper function to limit chat messages and scroll to bottom
+function limitAndScrollChat() {
+    if (!chatMessages) return;
+    
+    while (chatMessages.children.length > MAX_CHAT_MESSAGES) {
+        chatMessages.removeChild(chatMessages.firstChild);
+    }
+    
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
 function addChatMessage(data) {
     if (!chatMessages) return;
     
@@ -343,12 +356,7 @@ function addChatMessage(data) {
     messageDiv.innerHTML = `<span class="chat-author">${escapeHtml(data.playerName)}:</span> <span class="chat-text">${escapeHtml(data.message)}</span>`;
     chatMessages.appendChild(messageDiv);
     
-    // Limit messages
-    while (chatMessages.children.length > 50) {
-        chatMessages.removeChild(chatMessages.firstChild);
-    }
-    
-    chatMessages.scrollTop = chatMessages.scrollHeight;
+    limitAndScrollChat();
 }
 
 // Add system message to chat (for correct guesses, announcements, etc.)
@@ -360,12 +368,7 @@ function addSystemChatMessage(message, messageType = 'system') {
     messageDiv.innerHTML = `<span class="chat-text">${escapeHtml(message)}</span>`;
     chatMessages.appendChild(messageDiv);
     
-    // Limit messages
-    while (chatMessages.children.length > 50) {
-        chatMessages.removeChild(chatMessages.firstChild);
-    }
-    
-    chatMessages.scrollTop = chatMessages.scrollHeight;
+    limitAndScrollChat();
 }
 
 function escapeHtml(text) {

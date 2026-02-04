@@ -29,6 +29,9 @@ const TIMER_TICK_INTERVAL = 5000;
 // Fault tolerance: Reconnection grace period in milliseconds (time to reconnect before full removal)
 const RECONNECTION_GRACE_PERIOD_MS = 30000;
 
+// Anti-spoiler: Minimum word length to consider for censoring (shorter words are too common)
+const MIN_WORD_LENGTH_FOR_CENSORING = 3;
+
 // Fault tolerance: Round state snapshot for rollback capability
 function createRoundStateSnapshot(lobby) {
     return {
@@ -171,7 +174,7 @@ function containsAnswer(guess, answer) {
     // Check individual words in multi-word answers
     const answerWords = answer.toLowerCase().split(/\s+/);
     for (const word of answerWords) {
-        if (word.length >= 3 && normalizedGuess.includes(word)) {
+        if (word.length >= MIN_WORD_LENGTH_FOR_CENSORING && normalizedGuess.includes(word)) {
             return true;
         }
     }
@@ -187,7 +190,7 @@ function censorWord(guess, answer) {
     
     // Replace matching words with # characters
     for (const word of answerWords) {
-        if (word.length >= 3) {
+        if (word.length >= MIN_WORD_LENGTH_FOR_CENSORING) {
             // Create regex that matches the word case-insensitively
             const regex = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
             result = result.replace(regex, '#'.repeat(word.length));
