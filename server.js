@@ -84,25 +84,25 @@ function restoreRoundState(lobby, snapshot) {
 // Word packs system with difficulty and categories
 const wordPacks = {
     easy: {
-        general: ['Cat', 'Dog', 'House', 'Tree', 'Car', 'Sun', 'Moon', 'Star', 'Ball', 'Book', 'Cup', 'Hat', 'Shoe', 'Chair', 'Table', 'Bed', 'Door', 'Box', 'Key', 'Egg'],
-        animals: ['Cat', 'Dog', 'Fish', 'Bird', 'Bear', 'Duck', 'Frog', 'Pig', 'Cow', 'Bee'],
-        food: ['Apple', 'Banana', 'Pizza', 'Cake', 'Egg', 'Bread', 'Cheese', 'Cookie', 'Ice Cream', 'Hot Dog'],
-        gaming: ['Ball', 'Dice', 'Card', 'Kite', 'Doll', 'Blocks', 'Puzzle', 'Yo-yo', 'Top', 'Sled'],
-        anime: ['Cat', 'Dog', 'Sword', 'Star', 'Heart', 'Crown', 'Cape', 'Mask', 'Wand', 'Ribbon']
+        general: ['House', 'Tree', 'Car', 'Sun', 'Moon', 'Book', 'Cup', 'Hat', 'Chair', 'Table', 'Bed', 'Door', 'Box', 'Key', 'Lamp', 'Bridge', 'Boat', 'Clock', 'Flag', 'Cloud', 'Rain', 'Snow', 'Leaf', 'Flower', 'Mountain', 'River', 'Window', 'Ladder', 'Tent', 'Gift'],
+        animals: ['Cat', 'Dog', 'Fish', 'Bird', 'Bear', 'Duck', 'Frog', 'Pig', 'Cow', 'Bee', 'Mouse', 'Horse', 'Sheep', 'Goat', 'Chicken', 'Snake', 'Ant', 'Crab', 'Snail', 'Bat', 'Fox', 'Wolf', 'Lion', 'Tiger', 'Zebra', 'Monkey', 'Seal', 'Deer', 'Bunny', 'Worm'],
+        food: ['Apple', 'Banana', 'Pizza', 'Cake', 'Bread', 'Cheese', 'Cookie', 'Ice Cream', 'Hot Dog', 'Grapes', 'Orange', 'Lemon', 'Carrot', 'Corn', 'Tomato', 'Potato', 'Milk', 'Juice', 'Candy', 'Pie', 'Soup', 'Salad', 'Bacon', 'Rice', 'Noodles', 'Melon', 'Cherry', 'Peach', 'Muffin', 'Toast'],
+        gaming: ['Coin', 'Gem', 'Chest', 'Bomb', 'Boss', 'Loot', 'HP Bar', 'Mana', 'Potion', 'Armor', 'Helmet', 'Boots', 'Gloves', 'Ring', 'Level Up', 'Game Over', 'Start Menu', 'Loading', 'Save', 'Pause', 'Player', 'NPC', 'Map', 'Mini Map', 'Quest Log', 'Gold', 'Exp', 'Attack', 'Block', 'Jump'],
+        anime: ['Ramen', 'Bento', 'Onigiri', 'Katana', 'Kimono', 'Sakura', 'Sensei', 'School Girl', 'School Boy', 'Hair Bow', 'Cat Ears', 'Fox Tail', 'Chibi', 'Manga', 'Speech Bubble', 'Sweat Drop', 'Blush', 'Sparkles', 'Speed Lines', 'Mecha', 'Giant Robot', 'Transformation', 'Power Up', 'Aura', 'Training Arc', 'Flashback', 'Beach Episode', 'Hot Spring', 'Festival', 'Fireworks']
     },
     medium: {
-        general: ['Flower', 'Mountain', 'Beach', 'Rainbow', 'Butterfly', 'Elephant', 'Castle', 'Robot', 'Rocket', 'Guitar', 'Piano', 'Camera', 'Computer', 'Phone', 'Watch', 'Glasses', 'Bottle', 'Umbrella', 'Balloon', 'Clock'],
-        animals: ['Elephant', 'Giraffe', 'Penguin', 'Dolphin', 'Turtle', 'Rabbit', 'Squirrel', 'Owl', 'Shark', 'Butterfly'],
-        food: ['Hamburger', 'Spaghetti', 'Pancake', 'Sandwich', 'Cupcake', 'Donut', 'Popcorn', 'Taco', 'Sushi', 'Waffle'],
-        gaming: ['Controller', 'Console', 'Joystick', 'Headset', 'Trophy', 'Medal', 'Champion', 'Quest', 'Battle', 'Shield'],
-        anime: ['Ninja', 'Samurai', 'Dragon', 'Monster', 'Spirit', 'Demon', 'Angel', 'Wizard', 'Knight', 'Princess']
+        general: ['Lighthouse', 'Volcano', 'Waterfall', 'Desert', 'Jungle', 'Castle', 'Robot', 'Rocket', 'Guitar', 'Piano', 'Camera', 'Telescope', 'Compass', 'Hourglass', 'Anchor', 'Windmill', 'Scarecrow', 'Fountain', 'Cactus', 'Igloo', 'Pyramid', 'Ferris Wheel', 'Hot Air Balloon', 'Submarine', 'Helicopter', 'Treehouse', 'Campfire', 'Treasure Map', 'Crown', 'Throne'],
+        animals: ['Elephant', 'Giraffe', 'Penguin', 'Dolphin', 'Turtle', 'Squirrel', 'Owl', 'Shark', 'Octopus', 'Kangaroo', 'Koala', 'Flamingo', 'Parrot', 'Peacock', 'Crocodile', 'Gorilla', 'Cheetah', 'Panda', 'Rhino', 'Hippo', 'Moose', 'Eagle', 'Hawk', 'Stingray', 'Lobster', 'Scorpion', 'Hedgehog', 'Otter', 'Beaver', 'Raccoon'],
+        food: ['Hamburger', 'Spaghetti', 'Pancake', 'Sandwich', 'Cupcake', 'Donut', 'Popcorn', 'Taco', 'Sushi', 'Waffle', 'Pretzel', 'Burrito', 'Nachos', 'French Fries', 'Onion Rings', 'Fried Chicken', 'Steak', 'Lobster Roll', 'Cinnamon Roll', 'Cheesecake', 'Brownie', 'Popsicle', 'Smoothie', 'Milkshake', 'Lemonade', 'Fried Egg', 'Omelette', 'Lasagna', 'Ravioli', 'Dim Sum'],
+        gaming: ['Controller', 'Console', 'Joystick', 'Headset', 'Trophy', 'Boss Fight', 'Final Boss', 'Dungeon', 'Dragon', 'Castle Door', 'Treasure Chest', 'Magic Spell', 'Critical Hit', 'Combo Attack', 'Power Shield', 'Double Jump', 'Wall Jump', 'Grapple Hook', 'Rocket Launcher', 'Sniper Rifle', 'Health Pack', 'Ammo Box', 'Spawn Point', 'Checkpoint Flag', 'Racing Line', 'Drift', 'Nitro Boost', 'Pit Stop', 'Victory Lap', 'Podium'],
+        anime: ['Senpai', 'Kohai', 'Yandere', 'Tsundere', 'Kuudere', 'Protagonist', 'Rival', 'Villain', 'Sidekick', 'Love Interest', 'Transfer Student', 'Class President', 'Delinquent', 'Idol Singer', 'Magical Girl', 'Sailor Outfit', 'School Rooftop', 'Cherry Blossom', 'Shrine Gate', 'Lantern Festival', 'Demon Slayer', 'Spirit World', 'Soul Reaper', 'Ninja Village', 'Hidden Leaf', 'Pirate Ship', 'Treasure Hunter', 'Bounty Hunter', 'Guild Hall', 'Training Ground']
     },
     hard: {
-        general: ['Architecture', 'Photosynthesis', 'Constellation', 'Microscope', 'Hieroglyphics', 'Archaeology', 'Renaissance', 'Symphony', 'Metamorphosis', 'Kaleidoscope'],
-        animals: ['Chameleon', 'Platypus', 'Orangutan', 'Armadillo', 'Porcupine', 'Salamander', 'Hippopotamus', 'Tarantula', 'Narwhal', 'Jellyfish'],
-        food: ['Croissant', 'Bruschetta', 'Ratatouille', 'Tiramisu', 'Guacamole', 'Quesadilla', 'Stroganoff', 'Bouillabaisse', 'Chimichanga', 'Fettuccine'],
-        gaming: ['Multiplayer', 'Checkpoint', 'Speedrun', 'Achievement', 'Leaderboard', 'Respawn', 'Inventory', 'Campaign', 'Cutscene', 'Sandbox'],
-        anime: ['Shinigami', 'Chakra', 'Bankai', 'Hokage', 'Titan', 'Alchemy', 'Guild', 'Quirk', 'Stand', 'Keyblade']
+        general: ['Architecture', 'Constellation', 'Microscope', 'Hieroglyphics', 'Archaeology', 'Renaissance', 'Symphony', 'Kaleidoscope', 'Bioluminescence', 'Aurora Borealis', 'Fibonacci Spiral', 'DNA Helix', 'Electromagnetic', 'Photosynthesis', 'Palindrome', 'Pangolin', 'Zeppelin', 'Archipelago', 'Labyrinth', 'Silhouette', 'Ventriloquist', 'Camouflage', 'Origami Crane', 'Matryoshka', 'Dreamcatcher', 'Weathervane', 'Sundial', 'Abacus', 'Periscope', 'Metronome'],
+        animals: ['Chameleon', 'Platypus', 'Orangutan', 'Armadillo', 'Porcupine', 'Salamander', 'Hippopotamus', 'Tarantula', 'Narwhal', 'Axolotl', 'Capybara', 'Pangolin', 'Anteater', 'Manatee', 'Komodo Dragon', 'Poison Dart Frog', 'Mantis Shrimp', 'Leafy Sea Dragon', 'Blue Ringed Octopus', 'Portuguese Man O War', 'Hummingbird', 'Albatross', 'Cassowary', 'Secretary Bird', 'Shoebill Stork', 'Thorny Devil', 'Okapi', 'Blobfish', 'Proboscis Monkey', 'Star Nosed Mole'],
+        food: ['Croissant', 'Bruschetta', 'Ratatouille', 'Tiramisu', 'Guacamole', 'Quesadilla', 'Stroganoff', 'Bouillabaisse', 'Chimichanga', 'Fettuccine Alfredo', 'Beef Wellington', 'Eggs Benedict', 'Creme Brulee', 'Bananas Foster', 'Baked Alaska', 'Beef Bourguignon', 'Chicken Cordon Bleu', 'Duck Confit', 'Lobster Thermidor', 'Vichyssoise', 'Gazpacho', 'Minestrone', 'Shakshuka', 'Bibimbap', 'Pad Thai', 'Pho', 'Katsu Curry', 'Tonkotsu Ramen', 'Okonomiyaki', 'Takoyaki'],
+        gaming: ['Permadeath', 'Roguelike', 'Metroidvania', 'Speedrun Split', 'Frame Perfect', 'Pixel Perfect', 'RNG Manipulation', 'Sequence Break', 'Out of Bounds', 'Glitch Exploit', 'Tool Assisted', 'World Record', 'Hardcore Mode', 'Ironman Run', 'No Hit Run', 'Pacifist Route', 'Genocide Route', 'New Game Plus', 'Secret Ending', 'True Final Boss', 'Hidden Character', 'Easter Egg', 'Achievement Hunter', 'Platinum Trophy', 'Completionist', 'Skill Tree', 'Talent Build', 'Min Maxing', 'Theorycrafting', 'Meta Gaming'],
+        anime: ['Shinigami', 'Bankai', 'Shikai', 'Hollow Mask', 'Zanpakuto', 'Rasengan', 'Chidori', 'Sharingan', 'Byakugan', 'Nine Tails', 'Titan Shifter', 'Survey Corps', 'ODM Gear', 'Colossal Titan', 'Founding Titan', 'Devil Fruit', 'Haki', 'Gear Fourth', 'One For All', 'Quirk Awakening', 'Domain Expansion', 'Cursed Energy', 'Reverse Cursed', 'Breathing Style', 'Demon Art', 'Hashira', 'Nichirin Blade', 'Total Concentration', 'Nen Ability', 'Hunter Exam']
     }
 };
 
