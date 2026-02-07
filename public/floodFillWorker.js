@@ -11,14 +11,15 @@ self.onmessage = function(e) {
         return;
     }
     
-    // Get target color at start position
+    // Get target color at start position (including alpha)
     const startIdx = (startY * width + startX) * 4;
     const targetR = data[startIdx];
     const targetG = data[startIdx + 1];
     const targetB = data[startIdx + 2];
+    const targetA = data[startIdx + 3];
     
-    // Don't fill if target is same as fill color
-    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b) {
+    // Don't fill if target is same as fill color (with full alpha)
+    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b && targetA === 255) {
         self.postMessage({ success: true, imageData: imageData, noChange: true });
         return;
     }
@@ -31,7 +32,7 @@ self.onmessage = function(e) {
         let [x, y] = stack.pop();
         
         // Move left to find the start of this line segment
-        while (x > 0 && matchesTarget(data, (y * width + x - 1) * 4, targetR, targetG, targetB) && !visited[y * width + x - 1]) {
+        while (x > 0 && matchesTarget(data, (y * width + x - 1) * 4, targetR, targetG, targetB, targetA) && !visited[y * width + x - 1]) {
             x--;
         }
         
@@ -39,7 +40,7 @@ self.onmessage = function(e) {
         let spanBelow = false;
         
         // Fill to the right
-        while (x < width && matchesTarget(data, (y * width + x) * 4, targetR, targetG, targetB) && !visited[y * width + x]) {
+        while (x < width && matchesTarget(data, (y * width + x) * 4, targetR, targetG, targetB, targetA) && !visited[y * width + x]) {
             const idx = (y * width + x) * 4;
             
             // Fill this pixel
@@ -51,7 +52,7 @@ self.onmessage = function(e) {
             
             // Check pixel above
             if (y > 0) {
-                const aboveMatches = matchesTarget(data, ((y - 1) * width + x) * 4, targetR, targetG, targetB) && !visited[(y - 1) * width + x];
+                const aboveMatches = matchesTarget(data, ((y - 1) * width + x) * 4, targetR, targetG, targetB, targetA) && !visited[(y - 1) * width + x];
                 if (!spanAbove && aboveMatches) {
                     stack.push([x, y - 1]);
                     spanAbove = true;
@@ -62,7 +63,7 @@ self.onmessage = function(e) {
             
             // Check pixel below
             if (y < height - 1) {
-                const belowMatches = matchesTarget(data, ((y + 1) * width + x) * 4, targetR, targetG, targetB) && !visited[(y + 1) * width + x];
+                const belowMatches = matchesTarget(data, ((y + 1) * width + x) * 4, targetR, targetG, targetB, targetA) && !visited[(y + 1) * width + x];
                 if (!spanBelow && belowMatches) {
                     stack.push([x, y + 1]);
                     spanBelow = true;
@@ -87,7 +88,21 @@ function hexToRgb(hex) {
     } : null;
 }
 
-function matchesTarget(data, idx, targetR, targetG, targetB, tolerance = 32) {
+function matchesTarget(data, idx, targetR, targetG, targetB, targetA, tolerance = 32) {
+    // Check alpha first - if target is transparent (low alpha), only match other transparent pixels
+    // If target is opaque, only match opaque pixels with similar color
+    const pixelA = data[idx + 3];
+    
+    // If target is mostly transparent, match pixels that are also mostly transparent
+    if (targetA < 128) {
+        return pixelA < 128;
+    }
+    
+    // For opaque targets, check color with tolerance and ensure pixel is also opaque
+    if (pixelA < 128) {
+        return false; // Don't cross into transparent areas
+    }
+    
     return Math.abs(data[idx] - targetR) <= tolerance &&
            Math.abs(data[idx + 1] - targetG) <= tolerance &&
            Math.abs(data[idx + 2] - targetB) <= tolerance;

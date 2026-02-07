@@ -143,10 +143,6 @@ const volumeSlider = document.getElementById('volumeSlider');
 const volumeValue = document.getElementById('volumeValue');
 const emojiReactionsContainer = document.getElementById('emojiReactions');
 
-const guessInput = document.getElementById('guessInput');
-const guessField = document.getElementById('guessField');
-const submitGuessBtn = document.getElementById('submitGuessBtn');
-
 const currentSketcherInfo = document.getElementById('currentSketcherInfo');
 const topicInfo = document.getElementById('topicInfo');
 const roundInfo = document.getElementById('roundInfo');
@@ -175,19 +171,26 @@ const catFood = document.getElementById('catFood');
 const catGaming = document.getElementById('catGaming');
 const catAnime = document.getElementById('catAnime');
 const saveWordPacksBtn = document.getElementById('saveWordPacksBtn');
+const wordPackToggleBtns = document.querySelectorAll('.toggle-btn');
 
 // Chat elements
 const chatPanel = document.getElementById('chatPanel');
 const chatMessages = document.getElementById('chatMessages');
-const chatField = document.getElementById('chatField');
-const sendChatBtn = document.getElementById('sendChatBtn');
+
+// Unified input elements (combining guess and chat)
+const unifiedInput = document.getElementById('unifiedInput');
+const sendUnifiedBtn = document.getElementById('sendUnifiedBtn');
+let canGuess = false; // Track if player can submit guesses
+let hasGuessedCorrectly = false; // Track if player already guessed correctly
 
 // Replay elements
 const replayContainer = document.getElementById('replayContainer');
 const replayCanvas = document.getElementById('replayCanvas');
 const playReplayBtn = document.getElementById('playReplayBtn');
+const speedBtns = document.querySelectorAll('.speed-btn');
 let replayCtx = replayCanvas ? replayCanvas.getContext('2d') : null;
 let lastReplayData = [];
+let replaySpeed = 1; // Default replay speed multiplier
 
 // Podium elements
 const podiumFirst = document.getElementById('podiumFirst');
@@ -741,50 +744,59 @@ if (saveCustomWordsBtn) {
     });
 }
 
-// Word packs
-if (saveWordPacksBtn) {
-    saveWordPacksBtn.addEventListener('click', () => {
-        const difficulties = [];
-        if (diffEasy && diffEasy.checked) difficulties.push('easy');
-        if (diffMedium && diffMedium.checked) difficulties.push('medium');
-        if (diffHard && diffHard.checked) difficulties.push('hard');
-        
-        const categories = [];
-        if (catGeneral && catGeneral.checked) categories.push('general');
-        if (catAnimals && catAnimals.checked) categories.push('animals');
-        if (catFood && catFood.checked) categories.push('food');
-        if (catGaming && catGaming.checked) categories.push('gaming');
-        if (catAnime && catAnime.checked) categories.push('anime');
-        
-        socket.emit('updateWordPacks', {
-            difficulties: difficulties,
-            categories: categories
-        });
-        
-        // Show confirmation status
-        showSaveStatus(wordPacksStatus);
+// Word packs - auto-save on change
+function saveWordPacks() {
+    const difficulties = [];
+    if (diffEasy && diffEasy.classList.contains('active')) difficulties.push('easy');
+    if (diffMedium && diffMedium.classList.contains('active')) difficulties.push('medium');
+    if (diffHard && diffHard.classList.contains('active')) difficulties.push('hard');
+    
+    const categories = [];
+    if (catGeneral && catGeneral.classList.contains('active')) categories.push('general');
+    if (catAnimals && catAnimals.classList.contains('active')) categories.push('animals');
+    if (catFood && catFood.classList.contains('active')) categories.push('food');
+    if (catGaming && catGaming.classList.contains('active')) categories.push('gaming');
+    if (catAnime && catAnime.classList.contains('active')) categories.push('anime');
+    
+    socket.emit('updateWordPacks', {
+        difficulties: difficulties,
+        categories: categories
     });
 }
 
-// Chat
-if (sendChatBtn) {
-    sendChatBtn.addEventListener('click', sendChatMessage);
+// Toggle buttons for word packs - click to toggle active state
+wordPackToggleBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+        btn.classList.toggle('active');
+        saveWordPacks();
+    });
+});
+
+// Unified input - handles both guesses and chat messages
+if (sendUnifiedBtn) {
+    sendUnifiedBtn.addEventListener('click', sendUnifiedMessage);
 }
-if (chatField) {
-    chatField.addEventListener('keypress', (e) => {
+if (unifiedInput) {
+    unifiedInput.addEventListener('keypress', (e) => {
         if (e.key === 'Enter') {
-            sendChatMessage();
+            sendUnifiedMessage();
         }
     });
 }
 
-function sendChatMessage() {
-    if (!chatField) return;
-    const message = chatField.value.trim();
+function sendUnifiedMessage() {
+    if (!unifiedInput) return;
+    const message = unifiedInput.value.trim();
     if (message.length === 0) return;
     
-    socket.emit('chatMessage', { message: message });
-    chatField.value = '';
+    // If player can guess and hasn't guessed correctly, send as guess
+    if (canGuess && !hasGuessedCorrectly) {
+        socket.emit('guess', { guess: message });
+    } else {
+        // Otherwise send as chat message
+        socket.emit('chatMessage', { message: message });
+    }
+    unifiedInput.value = '';
 }
 
 // Helper function to limit chat messages and scroll to bottom
@@ -888,6 +900,15 @@ if (playReplayBtn) {
     });
 }
 
+// Speed button listeners
+speedBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+        speedBtns.forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        replaySpeed = parseFloat(btn.dataset.speed);
+    });
+});
+
 function playReplay(replayData) {
     if (!replayCtx || !replayCanvas || isReplayPlaying) return;
     
@@ -903,7 +924,7 @@ function playReplay(replayData) {
     const scaleY = replayCanvas.height / 600;
     
     let index = 0;
-    const speed = 20; // Fast playback - 20ms between actions (approximately 2x speed)
+    const baseSpeed = 40; // Base delay between actions in ms
     
     function replayStep() {
         if (index >= replayData.length) {
@@ -935,7 +956,8 @@ function playReplay(replayData) {
         }
         
         index++;
-        setTimeout(replayStep, speed);
+        // Apply speed multiplier (higher speed = shorter delay)
+        setTimeout(replayStep, baseSpeed / replaySpeed);
     }
     
     replayStep();
@@ -1002,24 +1024,28 @@ function drawReplayShape(shapeType, x1, y1, x2, y2, color, size, opacity = 1) {
 // Back to lobby from game end screen
 if (backToLobbyBtn) {
     backToLobbyBtn.addEventListener('click', () => {
-        showScreen(lobbyScreen);
-        // Update host controls visibility
-        if (isHost) {
-            startGameBtn.classList.remove('hidden');
-            lobbySettings.classList.remove('hidden');
-            waitingMessage.classList.add('hidden');
-        } else {
-            startGameBtn.classList.add('hidden');
-            lobbySettings.classList.add('hidden');
-            waitingMessage.classList.remove('hidden');
-        }
+        // Emit event to server so all players return to lobby
+        socket.emit('returnToLobby');
     });
 }
 
-submitGuessBtn.addEventListener('click', submitGuess);
-guessField.addEventListener('keypress', (e) => {
-    if (e.key === 'Enter') {
-        submitGuess();
+// Handle return to lobby broadcast from server
+socket.on('returnedToLobby', () => {
+    showScreen(lobbyScreen);
+    // Reset game state
+    canGuess = false;
+    hasGuessedCorrectly = false;
+    if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
+    
+    // Update host controls visibility
+    if (isHost) {
+        startGameBtn.classList.remove('hidden');
+        lobbySettings.classList.remove('hidden');
+        waitingMessage.classList.add('hidden');
+    } else {
+        startGameBtn.classList.add('hidden');
+        lobbySettings.classList.add('hidden');
+        waitingMessage.classList.remove('hidden');
     }
 });
 
@@ -1721,14 +1747,15 @@ function floodFill(startX, startY, fillColor) {
     const fillRGB = hexToRgb(fillColor);
     if (!fillRGB) return;
     
-    // Get target color at start position
+    // Get target color at start position (including alpha)
     const startIdx = (scaledY * width + scaledX) * 4;
     const targetR = data[startIdx];
     const targetG = data[startIdx + 1];
     const targetB = data[startIdx + 2];
+    const targetA = data[startIdx + 3];
     
-    // Don't fill if target is same as fill color
-    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b) {
+    // Don't fill if target is same as fill color with full alpha
+    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b && targetA === 255) {
         return;
     }
     
@@ -1745,8 +1772,8 @@ function floodFill(startX, startY, fillColor) {
         
         const idx = (y * width + x) * 4;
         
-        // Check if this pixel matches target color (with tolerance)
-        if (!colorsMatch(data[idx], data[idx + 1], data[idx + 2], targetR, targetG, targetB)) {
+        // Check if this pixel matches target color (with tolerance and alpha)
+        if (!colorsMatchWithAlpha(data[idx], data[idx + 1], data[idx + 2], data[idx + 3], targetR, targetG, targetB, targetA)) {
             continue;
         }
         
@@ -1790,6 +1817,22 @@ function colorsMatch(r1, g1, b1, r2, g2, b2, tolerance = 32) {
            Math.abs(b1 - b2) <= tolerance;
 }
 
+function colorsMatchWithAlpha(r, g, b, a, targetR, targetG, targetB, targetA, tolerance = 32) {
+    // If target is mostly transparent, match pixels that are also mostly transparent
+    if (targetA < 128) {
+        return a < 128;
+    }
+    
+    // For opaque targets, check color with tolerance and ensure pixel is also opaque
+    if (a < 128) {
+        return false; // Don't cross into transparent areas
+    }
+    
+    return Math.abs(r - targetR) <= tolerance &&
+           Math.abs(g - targetG) <= tolerance &&
+           Math.abs(b - targetB) <= tolerance;
+}
+
 function redrawCanvas() {
     ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     
@@ -1804,14 +1847,6 @@ function redrawCanvas() {
             // The fill will be reapplied visually but may not be exact
         }
     }
-}
-
-function submitGuess() {
-    const guess = guessField.value.trim();
-    if (!guess) return;
-    
-    socket.emit('guess', { guess: guess });
-    guessField.value = '';
 }
 
 function showError(message) {
@@ -2104,6 +2139,9 @@ socket.on('lobbyCreated', (data) => {
     // Save session data
     sessionStorage.setItem('lobbyId', currentLobbyId);
     sessionStorage.setItem('isHost', 'true');
+    
+    // Sync initial word pack settings with server
+    saveWordPacks();
 });
 
 socket.on('lobbyJoined', (data) => {
@@ -2159,7 +2197,9 @@ socket.on('roundStarted', (data) => {
     } else {
         showScreen(gameScreen);
         drawingTools.classList.add('hidden');
-        guessInput.classList.remove('hidden');
+        canGuess = true;
+        hasGuessedCorrectly = false;
+        if (unifiedInput) unifiedInput.placeholder = 'Type your guess or message...';
         currentSketcherInfo.textContent = 'Waiting for sketcher to choose a topic...';
         topicInfo.textContent = '';
         // Clear chat messages for new round
@@ -2184,7 +2224,8 @@ socket.on('topicChoices', (data) => {
             socket.emit('selectTopic', { topic: topic });
             showScreen(gameScreen);
             drawingTools.classList.remove('hidden');
-            guessInput.classList.add('hidden');
+            canGuess = false;
+            if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
             currentSketcherInfo.textContent = 'You are the sketcher!';
             topicInfo.innerHTML = `<strong>Draw: ${topic}</strong>`;
             // Clear chat messages for new round
@@ -2227,9 +2268,9 @@ socket.on('topicSelected', (data) => {
         }
         
         // Re-enable guess input for new round
-        guessField.disabled = false;
-        submitGuessBtn.disabled = false;
-        guessField.placeholder = 'Type your guess here...';
+        canGuess = true;
+        hasGuessedCorrectly = false;
+        if (unifiedInput) unifiedInput.placeholder = 'Type your guess or message...';
     }
     
     // Start the timer
@@ -2384,9 +2425,8 @@ socket.on('correctGuess', (data) => {
     
     // Disable guess input if this player guessed correctly
     if (data.playerName === myPlayerName) {
-        guessField.disabled = true;
-        submitGuessBtn.disabled = true;
-        guessField.placeholder = 'You guessed correctly!';
+        hasGuessedCorrectly = true;
+        if (unifiedInput) unifiedInput.placeholder = 'You guessed correctly! Chat only now.';
     }
 });
 
@@ -2532,7 +2572,9 @@ socket.on('rejoinSuccess', (data) => {
         } else {
             showScreen(gameScreen);
             drawingTools.classList.add('hidden');
-            guessInput.classList.remove('hidden');
+            canGuess = true;
+            hasGuessedCorrectly = false;
+            if (unifiedInput) unifiedInput.placeholder = 'Type your guess or message...';
             currentSketcherInfo.textContent = 'Waiting for sketcher to choose a topic...';
             topicInfo.textContent = '';
             roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
@@ -2562,16 +2604,17 @@ socket.on('rejoinSuccess', (data) => {
         
         if (isSketcher) {
             drawingTools.classList.remove('hidden');
-            guessInput.classList.add('hidden');
+            canGuess = false;
+            if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
             currentSketcherInfo.textContent = 'You are the sketcher!';
             topicInfo.innerHTML = `<strong>Draw: ${data.currentTopic}</strong>`;
         } else {
             drawingTools.classList.add('hidden');
-            guessInput.classList.remove('hidden');
+            canGuess = true;
+            hasGuessedCorrectly = false;
+            if (unifiedInput) unifiedInput.placeholder = 'Type your guess or message...';
             currentSketcherInfo.textContent = 'Sketcher is drawing...';
             topicInfo.innerHTML = `<span class="word-hint">${data.wordHint}</span>`;
-            guessField.disabled = false;
-            submitGuessBtn.disabled = false;
         }
         
         if (isHost) {

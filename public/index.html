@@ -9,18 +9,19 @@
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
+    <!-- Global Settings (always visible top-right) -->
+    <div class="global-settings">
+        <button id="darkModeToggle" class="btn-icon" title="Toggle dark mode">🌙</button>
+        <button id="soundToggleBtn" class="btn-icon" title="Toggle sounds">🔊</button>
+        <div class="volume-control">
+            <input type="range" id="volumeSlider" min="0" max="100" value="50" title="Volume">
+            <span id="volumeValue">50%</span>
+        </div>
+    </div>
+    
     <div id="app">
         <!-- Welcome Screen -->
         <div id="welcomeScreen" class="screen">
-            <div class="settings-buttons">
-                <button id="darkModeToggle" class="btn-icon" title="Toggle dark mode">🌙 Dark</button>
-                <button id="soundToggleBtn" class="btn-icon" title="Toggle sounds">🔊 Sound</button>
-                <div class="volume-control">
-                    <span class="volume-label">🔉</span>
-                    <input type="range" id="volumeSlider" min="0" max="100" value="50" title="Volume">
-                    <span id="volumeValue">50%</span>
-                </div>
-            </div>
             <h1>🎨 Sketcher</h1>
             <p>A multiplayer drawing guessing game</p>
             <div class="input-group">
@@ -62,24 +63,22 @@
                     <h4>Word Packs</h4>
                     <div class="setting-group">
                         <label>Difficulty:</label>
-                        <div class="checkbox-group">
-                            <label><input type="checkbox" id="diffEasy" checked> Easy</label>
-                            <label><input type="checkbox" id="diffMedium" checked> Medium</label>
-                            <label><input type="checkbox" id="diffHard"> Hard</label>
+                        <div class="toggle-group">
+                            <button type="button" id="diffEasy" class="toggle-btn active" data-type="difficulty" data-value="easy">Easy</button>
+                            <button type="button" id="diffMedium" class="toggle-btn active" data-type="difficulty" data-value="medium">Medium</button>
+                            <button type="button" id="diffHard" class="toggle-btn" data-type="difficulty" data-value="hard">Hard</button>
                         </div>
                     </div>
                     <div class="setting-group">
                         <label>Categories:</label>
-                        <div class="checkbox-group">
-                            <label><input type="checkbox" id="catGeneral" checked> General</label>
-                            <label><input type="checkbox" id="catAnimals"> Animals</label>
-                            <label><input type="checkbox" id="catFood"> Food</label>
-                            <label><input type="checkbox" id="catGaming"> Gaming</label>
-                            <label><input type="checkbox" id="catAnime"> Anime</label>
+                        <div class="toggle-group">
+                            <button type="button" id="catGeneral" class="toggle-btn active" data-type="category" data-value="general">General</button>
+                            <button type="button" id="catAnimals" class="toggle-btn" data-type="category" data-value="animals">Animals</button>
+                            <button type="button" id="catFood" class="toggle-btn" data-type="category" data-value="food">Food</button>
+                            <button type="button" id="catGaming" class="toggle-btn" data-type="category" data-value="gaming">Gaming</button>
+                            <button type="button" id="catAnime" class="toggle-btn" data-type="category" data-value="anime">Anime</button>
                         </div>
                     </div>
-                    <button id="saveWordPacksBtn" class="btn btn-secondary">Save Word Packs</button>
-                    <span id="wordPacksStatus" class="save-status hidden">✓ Saved</span>
                 </div>
                 
                 <!-- Custom Words Section -->
@@ -199,13 +198,9 @@
                         <h4>💬 Chat & Guesses</h4>
                         <div id="emojiReactions" class="emoji-reactions"></div>
                         <div id="chatMessages" class="chat-messages"></div>
-                        <div id="guessInput" class="chat-input hidden">
-                            <input type="text" id="guessField" placeholder="Type your guess..." maxlength="100">
-                            <button id="submitGuessBtn" class="btn btn-primary">Guess</button>
-                        </div>
-                        <div id="chatInputContainer" class="chat-input">
-                            <input type="text" id="chatField" placeholder="Type a message..." maxlength="200">
-                            <button id="sendChatBtn" class="btn btn-secondary">Send</button>
+                        <div id="unifiedInputContainer" class="chat-input">
+                            <input type="text" id="unifiedInput" placeholder="Type a message or guess..." maxlength="200">
+                            <button id="sendUnifiedBtn" class="btn btn-primary">Send</button>
                         </div>
                     </div>
                     
@@ -225,7 +220,16 @@
             <div id="replayContainer" class="replay-container">
                 <h3>📹 Drawing Replay</h3>
                 <canvas id="replayCanvas" width="400" height="300"></canvas>
-                <button id="playReplayBtn" class="btn btn-secondary">▶️ Play Replay</button>
+                <div class="replay-controls">
+                    <button id="playReplayBtn" class="btn btn-secondary">▶️ Play Replay</button>
+                    <div class="speed-controls">
+                        <span>Speed:</span>
+                        <button class="speed-btn" data-speed="0.5">0.5x</button>
+                        <button class="speed-btn active" data-speed="1">1x</button>
+                        <button class="speed-btn" data-speed="2">2x</button>
+                        <button class="speed-btn" data-speed="4">4x</button>
+                    </div>
+                </div>
             </div>
             
             <div id="finalScores">

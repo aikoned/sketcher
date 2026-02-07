@@ -870,6 +870,24 @@ io.on('connection', (socket) => {
         }
     });
     
+    // Return all players to lobby after game ends
+    socket.on('returnToLobby', () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        // Only host can return everyone to lobby
+        if (!socket.isHost) {
+            socket.emit('error', { message: 'Only the host can return to lobby' });
+            return;
+        }
+        
+        // Set game state to waiting
+        lobby.gameState = 'waiting';
+        
+        // Broadcast to all players in the lobby
+        io.to(lobby.id).emit('returnedToLobby');
+    });
+    
     socket.on('draw', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
         if (!lobby || lobby.currentSketcherId !== socket.id) return;

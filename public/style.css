@@ -1040,6 +1040,41 @@ input[type="number"]:focus {
     color: #555;
 }
 
+.toggle-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.toggle-btn {
+    padding: 8px 16px;
+    border: 2px solid #ddd;
+    background: #f5f5f5;
+    border-radius: 20px;
+    cursor: pointer;
+    font-size: 0.9em;
+    font-weight: 500;
+    transition: all 0.2s ease;
+    color: #555;
+}
+
+.toggle-btn:hover {
+    border-color: #27ae60;
+    background: #f0fff4;
+}
+
+.toggle-btn.active {
+    background: #27ae60;
+    border-color: #27ae60;
+    color: white;
+}
+
+.toggle-btn.active:hover {
+    background: #219a52;
+    border-color: #219a52;
+}
+
+/* Keep checkbox-group for backwards compatibility */
 .checkbox-group {
     display: flex;
     flex-wrap: wrap;
@@ -1147,7 +1182,54 @@ input[type="number"]:focus {
     margin: 0 auto 15px;
 }
 
-/* Kick Button */
+.replay-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+}
+
+.speed-controls {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.9em;
+}
+
+.speed-btn {
+    padding: 4px 10px;
+    border: 1px solid #ddd;
+    background: #f5f5f5;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.85em;
+    transition: all 0.2s;
+}
+
+.speed-btn:hover {
+    background: #e0e0e0;
+}
+
+.speed-btn.active {
+    background: #667eea;
+    color: white;
+    border-color: #667eea;
+}
+
+/* Player list item with kick button */
+#playersListItems li,
+#playersScoresList li {
+    display: flex;
+    justify-content: flex-start;
+    align-items: center;
+}
+
+.player-name {
+    flex: 1;
+    text-align: center;
+}
+
+/* Reserve space for kick button to keep names aligned */
 .kick-btn {
     background: #e74c3c;
     color: white;
@@ -1156,23 +1238,13 @@ input[type="number"]:focus {
     border-radius: 4px;
     cursor: pointer;
     font-size: 11px;
-    margin-left: 8px;
+    margin-left: auto;
+    flex-shrink: 0;
+    min-width: 60px;
 }
 
 .kick-btn:hover {
     background: #c0392b;
-}
-
-/* Player list item with kick button */
-#playersListItems li,
-#playersScoresList li {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-
-.player-name {
-    flex: 1;
 }
 
 /* Rate limited / anti-cheese message */
@@ -1874,6 +1946,23 @@ body.dark-mode .setting-group label {
     color: #c4b5fd;
 }
 
+body.dark-mode .toggle-btn {
+    background: #3d3d4d;
+    border-color: #4a4a5a;
+    color: #c4b5fd;
+}
+
+body.dark-mode .toggle-btn:hover {
+    border-color: #27ae60;
+    background: #2d4d3d;
+}
+
+body.dark-mode .toggle-btn.active {
+    background: #27ae60;
+    border-color: #27ae60;
+    color: white;
+}
+
 body.dark-mode #playersListItems li,
 body.dark-mode #playersScoresList li,
 body.dark-mode #finalScoresList li {
@@ -1959,47 +2048,50 @@ body.dark-mode .lag-text {
 }
 
 /* ============================================
-   SETTINGS BUTTONS (TOP RIGHT)
+   GLOBAL SETTINGS (ALWAYS VISIBLE TOP RIGHT)
    ============================================ */
 
-.settings-buttons {
-    position: absolute;
-    top: 15px;
-    right: 15px;
+.global-settings {
+    position: fixed;
+    top: 12px;
+    right: 12px;
     display: flex;
-    gap: 10px;
-    z-index: 10;
+    align-items: center;
+    gap: 8px;
+    z-index: 9999;
+    padding: 6px 10px;
+    background: rgba(255, 255, 255, 0.95);
+    border-radius: 12px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
+    backdrop-filter: blur(10px);
+}
+
+body.dark-mode .global-settings {
+    background: rgba(45, 45, 61, 0.95);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
 }
 
 .btn-icon {
-    padding: 8px 12px;
-    font-size: 13px;
-    border: 2px solid #ddd;
+    padding: 6px 10px;
+    font-size: 16px;
+    border: none;
     border-radius: 8px;
-    background: white;
+    background: transparent;
     cursor: pointer;
     transition: all 0.2s;
+    color: #333;
 }
 
 .btn-icon:hover {
-    background: #f0f0f0;
-    border-color: #667eea;
+    background: rgba(102, 126, 234, 0.1);
 }
 
 body.dark-mode .btn-icon {
-    background: #2d2d3d;
-    border-color: #4a4a5a;
     color: #e0e0e0;
 }
 
 body.dark-mode .btn-icon:hover {
-    background: #3d3d4d;
-    border-color: #a78bfa;
-}
-
-/* Make welcome screen position relative for absolute positioning */
-#welcomeScreen {
-    position: relative;
+    background: rgba(167, 139, 250, 0.2);
 }
 
 /* ============================================
@@ -2010,54 +2102,51 @@ body.dark-mode .btn-icon:hover {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 10px;
-    background: white;
-    border: 2px solid #ddd;
-    border-radius: 8px;
     font-size: 13px;
-}
-
-.volume-label {
-    font-size: 14px;
 }
 
 .volume-control input[type="range"] {
     width: 60px;
     height: 4px;
     cursor: pointer;
+    accent-color: #667eea;
 }
 
 .volume-control #volumeValue {
-    min-width: 35px;
+    min-width: 32px;
     text-align: right;
     font-size: 11px;
     color: #666;
-}
-
-body.dark-mode .volume-control {
-    background: #2d2d3d;
-    border-color: #4a4a5a;
 }
 
 body.dark-mode .volume-control #volumeValue {
     color: #a0a0a0;
 }
 
-/* Responsive: Stack volume control on smaller screens */
+body.dark-mode .volume-control input[type="range"] {
+    accent-color: #a78bfa;
+}
+
+/* Responsive: Adjust global settings on smaller screens */
 @media (max-width: 768px) {
-    .settings-buttons {
-        flex-wrap: wrap;
-        max-width: 200px;
-        justify-content: flex-end;
+    .global-settings {
+        top: 8px;
+        right: 8px;
+        padding: 4px 8px;
+        gap: 4px;
     }
     
-    .volume-control {
-        flex: 1 1 100%;
-        justify-content: center;
+    .btn-icon {
+        padding: 4px 6px;
+        font-size: 14px;
     }
     
     .volume-control input[type="range"] {
-        width: 80px;
+        width: 50px;
+    }
+    
+    .volume-control #volumeValue {
+        display: none;
     }
 }
 
