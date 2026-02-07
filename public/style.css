@@ -255,12 +255,21 @@ input[type="number"]:focus {
 .game-main {
     flex: 1;
     display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 15px;
     width: 100%;
     max-height: 100%;
     overflow: hidden;
+}
+
+.canvas-area {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
 }
 
 #gameInfo,
@@ -325,7 +334,7 @@ input[type="number"]:focus {
     border-radius: 10px;
     box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
     width: 100%;
-    max-width: 700px;
+    max-width: 800px;
 }
 
 .color-presets {
@@ -516,6 +525,32 @@ input[type="number"]:focus {
     border-radius: 8px;
     display: inline-block;
     margin-top: 5px;
+}
+
+/* Word revealed after correct guess */
+.word-revealed {
+    font-family: 'Segoe UI', Tahoma, sans-serif;
+    font-size: 1.4em;
+    font-weight: bold;
+    color: #27ae60;
+    background: #e8f8f0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    display: inline-block;
+    margin-top: 5px;
+    border: 2px solid #27ae60;
+}
+
+/* Highlight players who guessed correctly */
+#playersScoresList li.guessed-correct {
+    background: linear-gradient(135deg, #d4edda, #c3e6cb);
+    border-left: 4px solid #27ae60;
+    color: #155724;
+}
+
+#playersScoresList li.guessed-correct .player-name {
+    color: #155724;
+    font-weight: bold;
 }
 
 /* Leave Lobby Button */
@@ -710,6 +745,21 @@ input[type="number"]:focus {
     
     .game-container {
         flex-direction: column;
+    }
+    
+    .game-main {
+        flex-direction: column;
+        align-items: center;
+    }
+    
+    .chat-panel {
+        width: 100%;
+        max-width: 700px;
+        max-height: 200px;
+    }
+    
+    .chat-messages {
+        min-height: 80px;
     }
     
     .game-sidebar {
@@ -1133,28 +1183,31 @@ input[type="number"]:focus {
 /* Chat Panel */
 .chat-panel {
     background: linear-gradient(135deg, #f8f9fa 0%, #e9ecef 100%);
-    padding: 10px;
+    padding: 12px;
     border-radius: 12px;
     box-shadow: 0 4px 15px rgba(0, 0, 0, 0.1);
-    width: 100%;
-    max-width: 700px;
+    width: 280px;
+    min-width: 250px;
     flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 180px);
 }
 
 .chat-panel h4 {
-    margin: 0 0 6px 0;
+    margin: 0 0 8px 0;
     color: #555;
-    font-size: 0.9em;
+    font-size: 0.95em;
 }
 
 .chat-messages {
-    min-height: 60px;
-    max-height: 100px;
+    flex: 1;
+    min-height: 200px;
     overflow-y: auto;
     background: white;
-    padding: 8px;
+    padding: 10px;
     border-radius: 8px;
-    margin-bottom: 8px;
+    margin-bottom: 10px;
 }
 
 .chat-message {
@@ -1638,6 +1691,7 @@ input[type="number"]:focus {
     display: inline-block;
     width: 100%;
     max-width: 800px;
+    flex-shrink: 1;
 }
 
 #gridCanvas {
@@ -1648,7 +1702,7 @@ input[type="number"]:focus {
     height: 100%;
     pointer-events: none;
     border-radius: 12px;
-    z-index: 1;
+    z-index: 5;
 }
 
 #drawingCanvas {
@@ -2061,6 +2115,22 @@ body.dark-mode .timer-display {
 body.dark-mode .word-hint {
     background: #2d2d3d;
     color: #e0e0e0;
+}
+
+body.dark-mode .word-revealed {
+    background: #1a3d2a;
+    color: #6ee7a7;
+    border-color: #27ae60;
+}
+
+body.dark-mode #playersScoresList li.guessed-correct {
+    background: linear-gradient(135deg, #1a3d2a, #234d3a);
+    border-left: 4px solid #27ae60;
+    color: #6ee7a7;
+}
+
+body.dark-mode #playersScoresList li.guessed-correct .player-name {
+    color: #6ee7a7;
 }
 
 body.dark-mode .color-btn {

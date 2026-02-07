@@ -126,10 +126,12 @@
                         <ul id="playersScoresList"></ul>
                     </div>
                     <button id="endGameBtn" class="btn btn-danger hidden">End Game</button>
+                    <button id="leaveGameBtn" class="btn btn-danger leave-btn">Leave Lobby</button>
                 </div>
                 
                 <div class="game-main">
-                    <div id="drawingTools" class="drawing-tools hidden">
+                    <div class="canvas-area">
+                        <div id="drawingTools" class="drawing-tools hidden">
                         <h3>Drawing Tools</h3>
                         <div class="tool-group">
                             <label>Color:</label>
@@ -191,6 +193,7 @@
                     <div id="canvasWrapper" class="canvas-wrapper">
                         <canvas id="gridCanvas" width="800" height="600"></canvas>
                         <canvas id="drawingCanvas" width="800" height="600"></canvas>
+                    </div>
                     </div>
                     
                     <!-- Combined Chat and Guessing Panel -->

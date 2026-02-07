@@ -151,6 +151,7 @@ const timerDisplay = document.getElementById('timerDisplay');
 const playersScoresList = document.getElementById('playersScoresList');
 const gameMessages = document.getElementById('gameMessages');
 const endGameBtn = document.getElementById('endGameBtn');
+const leaveGameBtn = document.getElementById('leaveGameBtn');
 const lagIndicator = document.getElementById('lagIndicator');
 
 const revealedTopic = document.getElementById('revealedTopic');
@@ -320,6 +321,13 @@ function handleFloodFillResult(e) {
 // Initialize worker on load
 initFloodFillWorker();
 
+// Helper function to properly clear the drawing canvas (fill with white)
+function clearDrawingCanvas() {
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+}
+
 // QOL: Load persistent settings from localStorage
 function loadPersistentSettings() {
     try {
@@ -461,7 +469,7 @@ startGameBtn.addEventListener('click', () => {
 });
 
 clearCanvasBtn.addEventListener('click', () => {
-    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    clearDrawingCanvas();
     drawingHistory = [];
     canvasSnapshots = [];
     socket.emit('draw', { type: 'clear' });
@@ -711,6 +719,15 @@ document.addEventListener('keydown', (e) => {
 if (leaveLobbyBtn) {
     leaveLobbyBtn.addEventListener('click', () => {
         if (confirm('Are you sure you want to leave the lobby?')) {
+            socket.emit('leaveLobby');
+        }
+    });
+}
+
+// Leave game button (on game screen)
+if (leaveGameBtn) {
+    leaveGameBtn.addEventListener('click', () => {
+        if (confirm('Are you sure you want to leave the game?')) {
             socket.emit('leaveLobby');
         }
     });
@@ -2030,6 +2047,11 @@ function updatePlayersScores(players) {
     players.forEach(player => {
         const li = document.createElement('li');
         
+        // Highlight players who have guessed correctly
+        if (player.hasGuessed) {
+            li.classList.add('guessed-correct');
+        }
+        
         const nameSpan = document.createElement('span');
         nameSpan.className = 'player-name';
         nameSpan.textContent = `${player.name}: ${player.score} pts`;
@@ -2169,7 +2191,7 @@ socket.on('canvasState', (data) => {
     if (!data.drawingData) return;
     
     // Clear and redraw from server state
-    ctx.clearRect(0, 0, 800, 600);
+    clearDrawingCanvas();
     drawingHistory = [];
     canvasSnapshots = [];
     
@@ -2262,7 +2284,7 @@ socket.on('roundStarted', (data) => {
     stopTimer();
     
     // Clear canvas for new round (fixes old drawing being visible)
-    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    clearDrawingCanvas();
     
     // Reset drawing tools for new round
     setTool('pen');
@@ -2309,7 +2331,7 @@ socket.on('topicChoices', (data) => {
             topicInfo.innerHTML = `<strong>Draw: ${topic}</strong>`;
             // Clear chat messages for new round
             if (chatMessages) chatMessages.innerHTML = '';
-            ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+            clearDrawingCanvas();
             drawingHistory = [];
             canvasSnapshots = [];
             
@@ -2332,7 +2354,7 @@ socket.on('topicSelected', (data) => {
         currentSketcherInfo.textContent = `${currentSketcherName} is drawing...`;
         // Show word hint with underscores preserving spaces (e.g., "___ _____" for "Ice Cream")
         topicInfo.innerHTML = `<span class="word-hint">${data.wordHint}</span>`;
-        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        clearDrawingCanvas();
         
         // Sync any existing drawing data
         if (data.drawingData && data.drawingData.length > 0) {
@@ -2360,7 +2382,7 @@ socket.on('topicSelected', (data) => {
 
 socket.on('drawing', (data) => {
     if (data.type === 'clear') {
-        ctx.clearRect(0, 0, 800, 600); // Use logical dimensions
+        clearDrawingCanvas();
         drawingHistory = [];
         canvasSnapshots = [];
         isReceivingStroke = false;
@@ -2506,9 +2528,13 @@ socket.on('correctGuess', (data) => {
     }
     
     // Disable guess input if this player guessed correctly
-    if (data.playerName === myPlayerName) {
+    if (data.playerId === myPlayerId) {
         hasGuessedCorrectly = true;
         if (unifiedInput) unifiedInput.placeholder = 'You guessed correctly! Chat only now.';
+        // Reveal the word only for the player who guessed correctly
+        if (topicInfo && data.word) {
+            topicInfo.innerHTML = `<span class="word-revealed">✅ ${data.word}</span>`;
+        }
     }
 });
 
@@ -2672,7 +2698,7 @@ socket.on('rejoinSuccess', (data) => {
         updatePlayersScores(data.players);
         
         // Clear and redraw canvas
-        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+        clearDrawingCanvas();
         if (data.drawingData && data.drawingData.length > 0) {
             data.drawingData.forEach(stroke => {
                 if (stroke.type === 'line') {
@@ -2915,7 +2941,7 @@ socket.on('gameStateResync', (data) => {
     roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
     
     // Restore canvas state
-    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
+    clearDrawingCanvas();
     drawingHistory = [];
     if (data.drawingData && data.drawingData.length > 0) {
         data.drawingData.forEach(stroke => {

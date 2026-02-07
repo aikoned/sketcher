@@ -1169,9 +1169,11 @@ io.on('connection', (socket) => {
             
             io.to(socket.lobbyId).emit('correctGuess', {
                 playerName: player.name,
+                playerId: socket.id,
                 points: points,
                 guessCount: lobby.guesses.length,
-                players: Array.from(lobby.players.values())
+                players: Array.from(lobby.players.values()),
+                word: lobby.currentTopic
             });
             
             // Check if all players have guessed
@@ -1185,17 +1187,13 @@ io.on('connection', (socket) => {
             }
         } else {
             // Wrong guess - broadcast to all players in chat
-            // Censor if the guess contains the answer (spoiler attempt)
-            let displayGuess = rawGuess;
-            if (containsAnswer(guess, correctAnswer)) {
-                displayGuess = censorWord(rawGuess, lobby.currentTopic);
-            }
+            // Don't censor wrong guesses - players who haven't guessed yet should see attempts
             
             // Broadcast wrong guess to all players
             io.to(socket.lobbyId).emit('guessAttempt', {
                 playerId: socket.id,
                 playerName: player.name,
-                guess: displayGuess
+                guess: rawGuess
             });
             
             // Check for close guess (Levenshtein distance 1-2 from correct answer)
