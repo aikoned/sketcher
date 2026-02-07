@@ -895,12 +895,17 @@ io.on('connection', (socket) => {
             }
             
             // Validate size is reasonable
-            if (data.size < 1 || data.size > 20) {
+            if (data.size < 1 || data.size > 50) {
                 return;
             }
             
             // Validate color is a hex color
             if (!/^#[0-9A-Fa-f]{6}$/.test(data.color)) {
+                return;
+            }
+            
+            // Validate opacity if provided (optional)
+            if (data.opacity !== undefined && (typeof data.opacity !== 'number' || data.opacity < 0 || data.opacity > 1)) {
                 return;
             }
             
@@ -937,8 +942,8 @@ io.on('connection', (socket) => {
                 return;
             }
             
-            // Validate shape type
-            if (!['rectangle', 'circle', 'line'].includes(data.shapeType)) {
+            // Validate shape type (including new shapes)
+            if (!['rectangle', 'circle', 'line', 'triangle', 'arrow', 'star'].includes(data.shapeType)) {
                 return;
             }
             
@@ -949,12 +954,17 @@ io.on('connection', (socket) => {
             }
             
             // Validate size
-            if (data.size < 1 || data.size > 20) {
+            if (data.size < 1 || data.size > 50) {
                 return;
             }
             
             // Validate color
             if (!/^#[0-9A-Fa-f]{6}$/.test(data.color)) {
+                return;
+            }
+            
+            // Validate opacity if provided (optional)
+            if (data.opacity !== undefined && (typeof data.opacity !== 'number' || data.opacity < 0 || data.opacity > 1)) {
                 return;
             }
             
@@ -999,12 +1009,17 @@ io.on('connection', (socket) => {
             }
             
             // Validate size is reasonable
-            if (stroke.size < 1 || stroke.size > 20) {
+            if (stroke.size < 1 || stroke.size > 50) {
                 continue;
             }
             
             // Validate color is a hex color
             if (!/^#[0-9A-Fa-f]{6}$/.test(stroke.color)) {
+                continue;
+            }
+            
+            // Validate opacity if provided (optional)
+            if (stroke.opacity !== undefined && (typeof stroke.opacity !== 'number' || stroke.opacity < 0 || stroke.opacity > 1)) {
                 continue;
             }
             
@@ -1157,6 +1172,15 @@ io.on('connection', (socket) => {
                 playerName: player.name,
                 guess: displayGuess
             });
+            
+            // Check for close guess (Levenshtein distance 1-2 from correct answer)
+            const distance = levenshteinDistance(guess, correctAnswer);
+            if (distance > 0 && distance <= 2 && guess.length >= 3) {
+                io.to(socket.lobbyId).emit('closeGuess', {
+                    playerId: socket.id,
+                    playerName: player.name
+                });
+            }
             
             // Also send specific feedback to the guesser
             socket.emit('wrongGuess', { guess: rawGuess });
@@ -1330,6 +1354,32 @@ io.on('connection', (socket) => {
         
         // Broadcast to all players in lobby
         io.to(socket.lobbyId).emit('chatMessage', chatMessage);
+    });
+    
+    // Emoji reaction
+    socket.on('emojiReaction', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        const player = lobby.players.get(socket.id);
+        if (!player) return;
+        
+        // Validate emoji - allow only specific emojis
+        const allowedEmojis = ['👍', '😂', '😮', '🔥', '❤️', '👏'];
+        if (!data.emoji || !allowedEmojis.includes(data.emoji)) return;
+        
+        // Rate limiting for reactions (500ms between reactions)
+        const now = Date.now();
+        const lastReaction = player.lastReactionTime || 0;
+        if (now - lastReaction < 500) return;
+        player.lastReactionTime = now;
+        
+        // Broadcast reaction to all players in lobby
+        io.to(socket.lobbyId).emit('emojiReaction', {
+            playerId: socket.id,
+            playerName: player.name,
+            emoji: data.emoji
+        });
     });
     
     // Leave lobby

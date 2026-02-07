@@ -1,5 +1,89 @@
 const socket = io();
 
+// Sound effects system
+const sounds = {
+    correctGuess: null,
+    wrongGuess: null,
+    roundStart: null,
+    roundEnd: null,
+    timerWarning: null,
+    reaction: null
+};
+
+// Initialize sound effects
+function initSounds() {
+    // Create audio context on user interaction to comply with browser policies
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    
+    // Create sounds using oscillator for simple effects (no external files needed)
+    sounds.correctGuess = createToneSound(523.25, 0.15, 'sine', 0.3); // C5
+    sounds.wrongGuess = createToneSound(200, 0.2, 'sawtooth', 0.15);
+    sounds.roundStart = createChimeSound([523.25, 659.25, 783.99], 0.15); // C5, E5, G5 chord
+    sounds.roundEnd = createChimeSound([783.99, 659.25, 523.25], 0.2); // Descending
+    sounds.timerWarning = createToneSound(440, 0.1, 'square', 0.2); // A4 beep
+    sounds.reaction = createToneSound(880, 0.08, 'sine', 0.2); // Quick blip
+}
+
+function createToneSound(frequency, duration, type = 'sine', baseVolume = 0.3) {
+    return () => {
+        if (!soundEnabled || soundVolume <= 0) return;
+        try {
+            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            const oscillator = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            
+            oscillator.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            
+            const adjustedVolume = baseVolume * soundVolume;
+            oscillator.frequency.value = frequency;
+            oscillator.type = type;
+            gainNode.gain.setValueAtTime(adjustedVolume, audioCtx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+            
+            oscillator.start(audioCtx.currentTime);
+            oscillator.stop(audioCtx.currentTime + duration);
+        } catch (e) { /* Ignore audio errors */ }
+    };
+}
+
+function createChimeSound(frequencies, duration) {
+    return () => {
+        if (!soundEnabled || soundVolume <= 0) return;
+        try {
+            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            frequencies.forEach((freq, i) => {
+                const oscillator = audioCtx.createOscillator();
+                const gainNode = audioCtx.createGain();
+                
+                oscillator.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+                
+                const adjustedVolume = 0.2 * soundVolume;
+                oscillator.frequency.value = freq;
+                oscillator.type = 'sine';
+                const startTime = audioCtx.currentTime + (i * 0.08);
+                gainNode.gain.setValueAtTime(adjustedVolume, startTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, startTime + duration);
+                
+                oscillator.start(startTime);
+                oscillator.stop(startTime + duration);
+            });
+        } catch (e) { /* Ignore audio errors */ }
+    };
+}
+
+function playSound(soundName) {
+    if (sounds[soundName] && typeof sounds[soundName] === 'function') {
+        sounds[soundName]();
+    }
+}
+
+// Sound enabled state and volume
+let soundEnabled = true;
+let soundVolume = 0.5; // 0.0 to 1.0
+
 // DOM Elements
 const welcomeScreen = document.getElementById('welcomeScreen');
 const lobbyScreen = document.getElementById('lobbyScreen');
@@ -37,8 +121,27 @@ const eraserBtn = document.getElementById('eraserBtn');
 const penBtn = document.getElementById('penBtn');
 const fillBtn = document.getElementById('fillBtn');
 const undoBtn = document.getElementById('undoBtn');
+const eyedropperBtn = document.getElementById('eyedropperBtn');
+const gridToggleBtn = document.getElementById('gridToggleBtn');
 const shapeSelect = document.getElementById('shapeSelect');
 const recentColorsContainer = document.getElementById('recentColors');
+const brushOpacity = document.getElementById('brushOpacity');
+const brushOpacityValue = document.getElementById('brushOpacityValue');
+const copyLobbyBtn = document.getElementById('copyLobbyBtn');
+const gridCanvas = document.getElementById('gridCanvas');
+const canvasWrapper = document.getElementById('canvasWrapper');
+const connectionOverlay = document.getElementById('connectionOverlay');
+const connectionStatus = document.getElementById('connectionStatus');
+const connectionMessage = document.getElementById('connectionMessage');
+const reconnectBtn = document.getElementById('reconnectBtn');
+
+// New feature elements
+const darkModeToggle = document.getElementById('darkModeToggle');
+const saveDrawingBtn = document.getElementById('saveDrawingBtn');
+const soundToggleBtn = document.getElementById('soundToggleBtn');
+const volumeSlider = document.getElementById('volumeSlider');
+const volumeValue = document.getElementById('volumeValue');
+const emojiReactionsContainer = document.getElementById('emojiReactions');
 
 const guessInput = document.getElementById('guessInput');
 const guessField = document.getElementById('guessField');
@@ -118,6 +221,27 @@ let recentColors = []; // Track recent colors used
 const MAX_RECENT_COLORS = 8;
 const MAX_CHAT_MESSAGES = 50; // Maximum number of messages to keep in chat
 let isReplayPlaying = false; // Replay state
+let gridVisible = false; // Grid overlay state
+let gridCtx = null; // Grid canvas context
+let currentOpacity = 1.0; // Brush opacity (0-1)
+let isEyedropping = false; // Eyedropper tool active
+let mutedPlayers = new Set(); // Muted player IDs
+
+// Dark mode state
+let darkModeEnabled = false;
+
+// Web Worker for flood fill
+let floodFillWorker = null;
+
+// RequestAnimationFrame batching
+let rafId = null;
+let pendingDrawOperations = [];
+let isProcessingRAF = false;
+
+// Emoji reactions
+const EMOJI_REACTIONS = ['👍', '😂', '😮', '🔥', '❤️', '👏'];
+let reactionCooldown = false;
+const REACTION_COOLDOWN_MS = 2000;
 
 // Canvas for shape preview (overlay)
 let previewCanvas = null;
@@ -149,6 +273,133 @@ let resyncRequested = false;
 const LAG_THRESHOLD_FAIR = 150; // ms
 const LAG_THRESHOLD_POOR = 300; // ms
 
+// Performance: Simple hash for canvas state comparison
+function computeCanvasHash() {
+    // Sample pixels from canvas for a quick hash
+    const imageData = ctx.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
+    const data = imageData.data;
+    let hash = 0;
+    // Sample every 1000th pixel for performance
+    for (let i = 0; i < data.length; i += 4000) {
+        hash = ((hash << 5) - hash) + data[i] + data[i+1] + data[i+2];
+        hash = hash & hash; // Convert to 32-bit integer
+    }
+    return hash;
+}
+
+// Initialize Web Worker for flood fill
+function initFloodFillWorker() {
+    if (window.Worker) {
+        try {
+            floodFillWorker = new Worker('floodFillWorker.js');
+            floodFillWorker.onmessage = handleFloodFillResult;
+            floodFillWorker.onerror = (e) => {
+                console.warn('Flood fill worker error, falling back to sync:', e);
+                floodFillWorker = null;
+            };
+        } catch (e) {
+            console.warn('Web Worker not available, using synchronous flood fill');
+        }
+    }
+}
+
+// Handle flood fill worker result
+function handleFloodFillResult(e) {
+    if (e.data.success && !e.data.noChange) {
+        ctx.putImageData(e.data.imageData, 0, 0);
+    }
+}
+
+// Initialize worker on load
+initFloodFillWorker();
+
+// QOL: Load persistent settings from localStorage
+function loadPersistentSettings() {
+    try {
+        const savedName = localStorage.getItem('sketcher_playerName');
+        if (savedName && playerNameInput) {
+            playerNameInput.value = savedName;
+        }
+        
+        const savedColors = localStorage.getItem('sketcher_recentColors');
+        if (savedColors) {
+            recentColors = JSON.parse(savedColors);
+            updateRecentColorsDisplay();
+        }
+        
+        const savedBrushSize = localStorage.getItem('sketcher_brushSize');
+        if (savedBrushSize && brushSize) {
+            brushSize.value = savedBrushSize;
+            brushSizeValue.textContent = savedBrushSize;
+        }
+        
+        // Dark mode
+        const savedDarkMode = localStorage.getItem('sketcher_darkMode');
+        if (savedDarkMode === 'true') {
+            darkModeEnabled = true;
+            document.body.classList.add('dark-mode');
+            if (darkModeToggle) darkModeToggle.textContent = '☀️ Light';
+        }
+        
+        // Sound enabled
+        const savedSound = localStorage.getItem('sketcher_soundEnabled');
+        if (savedSound !== null) {
+            soundEnabled = savedSound !== 'false';
+            if (soundToggleBtn) {
+                soundToggleBtn.textContent = soundEnabled ? '🔊 Sound' : '🔇 Muted';
+            }
+        }
+        
+        // Sound volume
+        const savedVolume = localStorage.getItem('sketcher_soundVolume');
+        if (savedVolume !== null) {
+            soundVolume = parseFloat(savedVolume);
+            if (volumeSlider) volumeSlider.value = Math.round(soundVolume * 100);
+            if (volumeValue) volumeValue.textContent = Math.round(soundVolume * 100) + '%';
+        }
+        
+        const savedOpacity = localStorage.getItem('sketcher_brushOpacity');
+        if (savedOpacity && brushOpacity) {
+            brushOpacity.value = savedOpacity;
+            currentOpacity = parseInt(savedOpacity) / 100;
+            if (brushOpacityValue) brushOpacityValue.textContent = savedOpacity + '%';
+        }
+        
+        const savedMuted = localStorage.getItem('sketcher_mutedPlayers');
+        if (savedMuted) {
+            mutedPlayers = new Set(JSON.parse(savedMuted));
+        }
+    } catch (e) {
+        console.warn('Failed to load persistent settings:', e);
+    }
+}
+
+// QOL: Save persistent settings to localStorage
+function savePersistentSettings() {
+    try {
+        if (myPlayerName) {
+            localStorage.setItem('sketcher_playerName', myPlayerName);
+        }
+        localStorage.setItem('sketcher_recentColors', JSON.stringify(recentColors));
+        localStorage.setItem('sketcher_brushSize', brushSize.value);
+        if (brushOpacity) {
+            localStorage.setItem('sketcher_brushOpacity', brushOpacity.value);
+        }
+        localStorage.setItem('sketcher_mutedPlayers', JSON.stringify([...mutedPlayers]));
+        localStorage.setItem('sketcher_darkMode', darkModeEnabled.toString());
+        localStorage.setItem('sketcher_soundEnabled', soundEnabled.toString());
+        localStorage.setItem('sketcher_soundVolume', soundVolume.toString());
+    } catch (e) {
+        console.warn('Failed to save persistent settings:', e);
+    }
+}
+
+// Load settings on page load
+loadPersistentSettings();
+
+// Initialize sounds
+initSounds();
+
 // Performance: Server tick authority for timers
 let serverTimeRemaining = null;
 let lastServerTimeUpdate = 0;
@@ -171,6 +422,7 @@ createLobbyBtn.addEventListener('click', () => {
     myPlayerName = name;
     // Save to session storage for reconnection
     sessionStorage.setItem('playerName', name);
+    savePersistentSettings();
     socket.emit('createLobby', { playerName: name });
 });
 
@@ -191,6 +443,7 @@ joinBtn.addEventListener('click', () => {
     // Save to session storage for reconnection
     sessionStorage.setItem('playerName', name);
     sessionStorage.setItem('lobbyId', lobbyId);
+    savePersistentSettings();
     socket.emit('joinLobby', { playerName: name, lobbyId: lobbyId });
 });
 
@@ -243,6 +496,209 @@ if (shapeSelect) {
         }
     });
 }
+
+// Eyedropper tool
+if (eyedropperBtn) {
+    eyedropperBtn.addEventListener('click', () => {
+        setTool('eyedropper');
+    });
+}
+
+// Grid overlay toggle
+if (gridToggleBtn) {
+    gridToggleBtn.addEventListener('click', () => {
+        toggleGrid();
+    });
+}
+
+// Copy lobby code button
+if (copyLobbyBtn) {
+    copyLobbyBtn.addEventListener('click', () => {
+        if (currentLobbyId) {
+            navigator.clipboard.writeText(currentLobbyId).then(() => {
+                copyLobbyBtn.textContent = '✅';
+                setTimeout(() => {
+                    copyLobbyBtn.textContent = '📋';
+                }, 1500);
+            }).catch(() => {
+                showError('Failed to copy lobby code');
+            });
+        }
+    });
+}
+
+// Opacity slider
+if (brushOpacity) {
+    brushOpacity.addEventListener('input', (e) => {
+        currentOpacity = parseInt(e.target.value) / 100;
+        if (brushOpacityValue) brushOpacityValue.textContent = e.target.value + '%';
+        savePersistentSettings();
+    });
+}
+
+// Reconnect button
+if (reconnectBtn) {
+    reconnectBtn.addEventListener('click', () => {
+        hideConnectionOverlay();
+        socket.connect();
+    });
+}
+
+// Dark mode toggle
+if (darkModeToggle) {
+    darkModeToggle.addEventListener('click', () => {
+        darkModeEnabled = !darkModeEnabled;
+        document.body.classList.toggle('dark-mode', darkModeEnabled);
+        darkModeToggle.textContent = darkModeEnabled ? '☀️ Light' : '🌙 Dark';
+        savePersistentSettings();
+    });
+}
+
+// Sound toggle
+if (soundToggleBtn) {
+    soundToggleBtn.addEventListener('click', () => {
+        soundEnabled = !soundEnabled;
+        soundToggleBtn.textContent = soundEnabled ? '🔊 Sound' : '🔇 Muted';
+        savePersistentSettings();
+        if (soundEnabled) playSound('reaction');
+    });
+}
+
+// Volume slider
+if (volumeSlider) {
+    volumeSlider.addEventListener('input', (e) => {
+        soundVolume = parseInt(e.target.value) / 100;
+        if (volumeValue) volumeValue.textContent = e.target.value + '%';
+        savePersistentSettings();
+    });
+    
+    // Play a test sound when user stops adjusting (on change)
+    volumeSlider.addEventListener('change', () => {
+        if (soundEnabled) playSound('reaction');
+    });
+}
+
+// Save drawing as PNG
+if (saveDrawingBtn) {
+    saveDrawingBtn.addEventListener('click', saveDrawingAsPNG);
+}
+
+function saveDrawingAsPNG() {
+    // Create a temporary canvas with white background
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = 800;
+    tempCanvas.height = 600;
+    const tempCtx = tempCanvas.getContext('2d');
+    
+    // Fill with white background
+    tempCtx.fillStyle = darkModeEnabled ? '#2d2d2d' : '#ffffff';
+    tempCtx.fillRect(0, 0, 800, 600);
+    
+    // Draw the actual canvas content
+    tempCtx.drawImage(drawingCanvas, 0, 0, 800, 600);
+    
+    // Create download link
+    const link = document.createElement('a');
+    link.download = `sketcher-drawing-${Date.now()}.png`;
+    link.href = tempCanvas.toDataURL('image/png');
+    link.click();
+}
+
+// Emoji reactions
+function initEmojiReactions() {
+    if (!emojiReactionsContainer) return;
+    
+    EMOJI_REACTIONS.forEach(emoji => {
+        const btn = document.createElement('button');
+        btn.className = 'emoji-reaction-btn';
+        btn.textContent = emoji;
+        btn.title = 'Send reaction';
+        btn.addEventListener('click', () => sendEmojiReaction(emoji));
+        emojiReactionsContainer.appendChild(btn);
+    });
+}
+
+function sendEmojiReaction(emoji) {
+    if (reactionCooldown) return;
+    
+    reactionCooldown = true;
+    socket.emit('emojiReaction', { emoji: emoji });
+    playSound('reaction');
+    
+    setTimeout(() => {
+        reactionCooldown = false;
+    }, REACTION_COOLDOWN_MS);
+}
+
+function showEmojiReaction(playerName, emoji) {
+    // Create floating emoji animation
+    const container = document.getElementById('gameScreen');
+    if (!container) return;
+    
+    const reactionEl = document.createElement('div');
+    reactionEl.className = 'floating-reaction';
+    reactionEl.innerHTML = `<span class="reaction-emoji">${emoji}</span><span class="reaction-name">${escapeHtml(playerName)}</span>`;
+    
+    // Random horizontal position
+    reactionEl.style.left = (20 + Math.random() * 60) + '%';
+    
+    container.appendChild(reactionEl);
+    
+    // Remove after animation
+    setTimeout(() => {
+        reactionEl.remove();
+    }, 2000);
+}
+
+// Initialize emoji reactions
+initEmojiReactions();
+
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+    // Only handle shortcuts when not typing in an input
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+    if (!isSketcher) return;
+    
+    const key = e.key.toLowerCase();
+    
+    switch(key) {
+        case 'p':
+            setTool('pen');
+            break;
+        case 'e':
+            setTool('eraser');
+            break;
+        case 'f':
+            setTool('fill');
+            break;
+        case 'i':
+            setTool('eyedropper');
+            break;
+        case 'g':
+            toggleGrid();
+            break;
+        case 'z':
+            if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                if (canvasSnapshots.length > 0) {
+                    restoreCanvasSnapshot();
+                    if (drawingHistory.length > 0) {
+                        drawingHistory.pop();
+                    }
+                    socket.emit('draw', { type: 'undo' });
+                }
+            }
+            break;
+        case '1': case '2': case '3': case '4': case '5':
+        case '6': case '7': case '8': case '9':
+            // Quick brush sizes: 1-9 maps to sizes 2-18
+            const newSize = parseInt(key) * 2;
+            brushSize.value = newSize;
+            brushSizeValue.textContent = newSize;
+            savePersistentSettings();
+            break;
+    }
+});
 
 // Leave lobby button
 if (leaveLobbyBtn) {
@@ -345,6 +801,11 @@ function limitAndScrollChat() {
 function addChatMessage(data) {
     if (!chatMessages) return;
     
+    // Check if player is muted
+    if (data.playerId && mutedPlayers.has(data.playerId)) {
+        return; // Don't show messages from muted players
+    }
+    
     const messageDiv = document.createElement('div');
     messageDiv.className = 'chat-message';
     
@@ -353,10 +814,51 @@ function addChatMessage(data) {
         messageDiv.classList.add(data.messageType);
     }
     
-    messageDiv.innerHTML = `<span class="chat-author">${escapeHtml(data.playerName)}:</span> <span class="chat-text">${escapeHtml(data.message)}</span>`;
+    // Create message content with mute button
+    const authorSpan = document.createElement('span');
+    authorSpan.className = 'chat-author';
+    authorSpan.textContent = data.playerName + ':';
+    
+    // Add mute button if not own message
+    if (data.playerId && data.playerId !== myPlayerId) {
+        const muteBtn = document.createElement('button');
+        muteBtn.className = 'mute-btn';
+        muteBtn.textContent = mutedPlayers.has(data.playerId) ? '🔊' : '🔇';
+        muteBtn.title = mutedPlayers.has(data.playerId) ? 'Unmute player' : 'Mute player';
+        muteBtn.addEventListener('click', () => toggleMutePlayer(data.playerId, data.playerName, muteBtn));
+        authorSpan.appendChild(muteBtn);
+    }
+    
+    const textSpan = document.createElement('span');
+    textSpan.className = 'chat-text';
+    textSpan.textContent = data.message;
+    
+    messageDiv.appendChild(authorSpan);
+    messageDiv.appendChild(document.createTextNode(' '));
+    messageDiv.appendChild(textSpan);
     chatMessages.appendChild(messageDiv);
     
     limitAndScrollChat();
+}
+
+// Toggle mute for a player
+function toggleMutePlayer(playerId, playerName, btn) {
+    if (mutedPlayers.has(playerId)) {
+        mutedPlayers.delete(playerId);
+        addSystemChatMessage(`Unmuted ${playerName}`, 'system');
+        if (btn) {
+            btn.textContent = '🔇';
+            btn.title = 'Mute player';
+        }
+    } else {
+        mutedPlayers.add(playerId);
+        addSystemChatMessage(`Muted ${playerName}`, 'system');
+        if (btn) {
+            btn.textContent = '🔊';
+            btn.title = 'Unmute player';
+        }
+    }
+    savePersistentSettings();
 }
 
 // Add system message to chat (for correct guesses, announcements, etc.)
@@ -417,14 +919,16 @@ function playReplay(replayData) {
             drawReplayLine(
                 action.x1 * scaleX, action.y1 * scaleY,
                 action.x2 * scaleX, action.y2 * scaleY,
-                action.color, action.size * Math.min(scaleX, scaleY)
+                action.color, action.size * Math.min(scaleX, scaleY),
+                action.opacity || 1
             );
         } else if (action.type === 'shape') {
             drawReplayShape(
                 action.shapeType,
                 action.x1 * scaleX, action.y1 * scaleY,
                 action.x2 * scaleX, action.y2 * scaleY,
-                action.color, action.size * Math.min(scaleX, scaleY)
+                action.color, action.size * Math.min(scaleX, scaleY),
+                action.opacity || 1
             );
         } else if (action.type === 'clear') {
             replayCtx.clearRect(0, 0, replayCanvas.width, replayCanvas.height);
@@ -437,8 +941,9 @@ function playReplay(replayData) {
     replayStep();
 }
 
-function drawReplayLine(x1, y1, x2, y2, color, size) {
+function drawReplayLine(x1, y1, x2, y2, color, size, opacity = 1) {
     if (!replayCtx) return;
+    replayCtx.globalAlpha = opacity;
     replayCtx.strokeStyle = color;
     replayCtx.lineWidth = size;
     replayCtx.lineCap = 'round';
@@ -446,21 +951,25 @@ function drawReplayLine(x1, y1, x2, y2, color, size) {
     replayCtx.moveTo(x1, y1);
     replayCtx.lineTo(x2, y2);
     replayCtx.stroke();
+    replayCtx.globalAlpha = 1;
 }
 
-function drawReplayShape(shapeType, x1, y1, x2, y2, color, size) {
+function drawReplayShape(shapeType, x1, y1, x2, y2, color, size, opacity = 1) {
     if (!replayCtx) return;
+    replayCtx.globalAlpha = opacity;
     replayCtx.strokeStyle = color;
     replayCtx.lineWidth = size;
     replayCtx.lineCap = 'round';
-    replayCtx.beginPath();
+    replayCtx.lineJoin = 'round';
     
     switch (shapeType) {
         case 'rectangle':
+            replayCtx.beginPath();
             replayCtx.rect(x1, y1, x2 - x1, y2 - y1);
             replayCtx.stroke();
             break;
         case 'circle':
+            replayCtx.beginPath();
             const centerX = (x1 + x2) / 2;
             const centerY = (y1 + y2) / 2;
             const radiusX = Math.abs(x2 - x1) / 2;
@@ -469,11 +978,25 @@ function drawReplayShape(shapeType, x1, y1, x2, y2, color, size) {
             replayCtx.stroke();
             break;
         case 'line':
+            replayCtx.beginPath();
             replayCtx.moveTo(x1, y1);
             replayCtx.lineTo(x2, y2);
             replayCtx.stroke();
             break;
+        case 'triangle':
+            drawTrianglePath(replayCtx, x1, y1, x2, y2);
+            replayCtx.stroke();
+            break;
+        case 'arrow':
+            drawArrowPath(replayCtx, x1, y1, x2, y2);
+            replayCtx.stroke();
+            break;
+        case 'star':
+            drawStarPath(replayCtx, x1, y1, x2, y2);
+            replayCtx.stroke();
+            break;
     }
+    replayCtx.globalAlpha = 1;
 }
 
 // Back to lobby from game end screen
@@ -529,11 +1052,20 @@ function setTool(tool) {
     currentTool = tool;
     isErasing = tool === 'eraser';
     isFilling = tool === 'fill';
+    isEyedropping = tool === 'eyedropper';
     
     // Update button states
     penBtn.classList.toggle('active-tool', tool === 'pen');
     eraserBtn.classList.toggle('active-tool', tool === 'eraser');
     if (fillBtn) fillBtn.classList.toggle('active-tool', tool === 'fill');
+    if (eyedropperBtn) eyedropperBtn.classList.toggle('active-tool', tool === 'eyedropper');
+    
+    // Update cursor
+    if (tool === 'eyedropper') {
+        drawingCanvas.style.cursor = 'crosshair';
+    } else {
+        drawingCanvas.style.cursor = 'crosshair';
+    }
     
     // Reset shape selection if switching to non-shape tool
     if (tool !== 'shape' && shapeSelect) {
@@ -541,6 +1073,87 @@ function setTool(tool) {
         currentShape = 'none';
     }
 }
+
+// Grid overlay functions
+function initGridCanvas() {
+    if (gridCanvas) {
+        gridCtx = gridCanvas.getContext('2d');
+        gridCanvas.style.pointerEvents = 'none';
+    }
+}
+
+function toggleGrid() {
+    gridVisible = !gridVisible;
+    if (gridToggleBtn) {
+        gridToggleBtn.classList.toggle('active-tool', gridVisible);
+    }
+    drawGrid();
+}
+
+function drawGrid() {
+    if (!gridCtx || !gridCanvas) return;
+    
+    gridCtx.clearRect(0, 0, gridCanvas.width, gridCanvas.height);
+    
+    if (!gridVisible) return;
+    
+    const gridSize = 50; // 50px grid
+    gridCtx.strokeStyle = 'rgba(150, 150, 150, 0.3)';
+    gridCtx.lineWidth = 1;
+    
+    // Draw vertical lines
+    for (let x = gridSize; x < gridCanvas.width; x += gridSize) {
+        gridCtx.beginPath();
+        gridCtx.moveTo(x, 0);
+        gridCtx.lineTo(x, gridCanvas.height);
+        gridCtx.stroke();
+    }
+    
+    // Draw horizontal lines
+    for (let y = gridSize; y < gridCanvas.height; y += gridSize) {
+        gridCtx.beginPath();
+        gridCtx.moveTo(0, y);
+        gridCtx.lineTo(gridCanvas.width, y);
+        gridCtx.stroke();
+    }
+    
+    // Draw center lines (more visible)
+    gridCtx.strokeStyle = 'rgba(102, 126, 234, 0.4)';
+    gridCtx.lineWidth = 2;
+    
+    // Vertical center
+    gridCtx.beginPath();
+    gridCtx.moveTo(gridCanvas.width / 2, 0);
+    gridCtx.lineTo(gridCanvas.width / 2, gridCanvas.height);
+    gridCtx.stroke();
+    
+    // Horizontal center
+    gridCtx.beginPath();
+    gridCtx.moveTo(0, gridCanvas.height / 2);
+    gridCtx.lineTo(gridCanvas.width, gridCanvas.height / 2);
+    gridCtx.stroke();
+}
+
+// Connection overlay functions
+function showConnectionOverlay(status, message, showRetry = false) {
+    if (connectionOverlay) {
+        connectionOverlay.classList.remove('hidden');
+        if (connectionStatus) connectionStatus.textContent = status;
+        if (connectionMessage) connectionMessage.textContent = message;
+        if (reconnectBtn) {
+            reconnectBtn.classList.toggle('hidden', !showRetry);
+        }
+    }
+}
+
+function hideConnectionOverlay() {
+    if (connectionOverlay) {
+        connectionOverlay.classList.add('hidden');
+    }
+}
+
+// Initialize grid canvas
+initGridCanvas();
 
 function updateActiveColorButton(activeBtn) {
     colorButtons.forEach(btn => btn.classList.remove('active'));
@@ -587,6 +1200,7 @@ function updateRecentColorsDisplay() {
 
 brushSize.addEventListener('input', (e) => {
     brushSizeValue.textContent = e.target.value;
+    savePersistentSettings();
 });
 
 // Initialize preview canvas (overlay for real-time shape preview)
@@ -680,14 +1294,16 @@ function clearPreview() {
 }
 
 // Draw shape preview on the preview canvas
-function drawShapePreview(shapeType, x1, y1, x2, y2, color, size) {
+function drawShapePreview(shapeType, x1, y1, x2, y2, color, size, opacity = 1) {
     if (!previewCtx) return;
     
     clearPreview();
     
+    previewCtx.globalAlpha = opacity;
     previewCtx.strokeStyle = color;
     previewCtx.lineWidth = size;
     previewCtx.lineCap = 'round';
+    previewCtx.lineJoin = 'round';
     previewCtx.beginPath();
     
     switch (shapeType) {
@@ -708,7 +1324,74 @@ function drawShapePreview(shapeType, x1, y1, x2, y2, color, size) {
             previewCtx.lineTo(x2, y2);
             previewCtx.stroke();
             break;
+        case 'triangle':
+            drawTrianglePath(previewCtx, x1, y1, x2, y2);
+            previewCtx.stroke();
+            break;
+        case 'arrow':
+            drawArrowPath(previewCtx, x1, y1, x2, y2);
+            previewCtx.stroke();
+            break;
+        case 'star':
+            drawStarPath(previewCtx, x1, y1, x2, y2);
+            previewCtx.stroke();
+            break;
     }
+    previewCtx.globalAlpha = 1;
+}
+
+// Helper function to draw triangle path
+function drawTrianglePath(context, x1, y1, x2, y2) {
+    const midX = (x1 + x2) / 2;
+    context.beginPath();
+    context.moveTo(midX, y1);        // Top point
+    context.lineTo(x1, y2);          // Bottom left
+    context.lineTo(x2, y2);          // Bottom right
+    context.closePath();
+}
+
+// Helper function to draw arrow path
+function drawArrowPath(context, x1, y1, x2, y2) {
+    const headLength = Math.min(30, Math.sqrt((x2-x1)**2 + (y2-y1)**2) * 0.3);
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    
+    context.beginPath();
+    context.moveTo(x1, y1);
+    context.lineTo(x2, y2);
+    context.moveTo(x2, y2);
+    context.lineTo(
+        x2 - headLength * Math.cos(angle - Math.PI / 6),
+        y2 - headLength * Math.sin(angle - Math.PI / 6)
+    );
+    context.moveTo(x2, y2);
+    context.lineTo(
+        x2 - headLength * Math.cos(angle + Math.PI / 6),
+        y2 - headLength * Math.sin(angle + Math.PI / 6)
+    );
+}
+
+// Helper function to draw star path
+function drawStarPath(context, x1, y1, x2, y2) {
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const outerRadius = Math.max(Math.abs(x2 - x1), Math.abs(y2 - y1)) / 2;
+    const innerRadius = outerRadius * 0.4;
+    const spikes = 5;
+    const rotation = -Math.PI / 2; // Start from top
+    
+    context.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+        const radius = i % 2 === 0 ? outerRadius : innerRadius;
+        const angle = rotation + (i * Math.PI) / spikes;
+        const x = cx + radius * Math.cos(angle);
+        const y = cy + radius * Math.sin(angle);
+        if (i === 0) {
+            context.moveTo(x, y);
+        } else {
+            context.lineTo(x, y);
+        }
+    }
+    context.closePath();
 }
 
 // Canvas drawing
@@ -761,6 +1444,12 @@ function startDrawing(e) {
     
     const coords = getCanvasCoordinates(e);
     
+    // Handle eyedropper tool
+    if (currentTool === 'eyedropper' || isEyedropping) {
+        pickColorFromCanvas(coords.x, coords.y);
+        return;
+    }
+    
     // Handle fill tool
     if (currentTool === 'fill') {
         // Save snapshot before fill
@@ -787,6 +1476,29 @@ function startDrawing(e) {
     }
 }
 
+// Eyedropper: pick color from canvas
+function pickColorFromCanvas(x, y) {
+    const scaledX = Math.floor(x * canvasScale);
+    const scaledY = Math.floor(y * canvasScale);
+    
+    const pixel = ctx.getImageData(scaledX, scaledY, 1, 1).data;
+    const color = rgbToHex(pixel[0], pixel[1], pixel[2]);
+    
+    colorPicker.value = color;
+    colorButtons.forEach(btn => btn.classList.remove('active'));
+    addRecentColor(color);
+    
+    // Switch back to pen tool after picking
+    setTool('pen');
+}
+
+function rgbToHex(r, g, b) {
+    return '#' + [r, g, b].map(x => {
+        const hex = x.toString(16);
+        return hex.length === 1 ? '0' + hex : hex;
+    }).join('');
+}
+
 function draw(e) {
     if (!isDrawing || !isSketcher) return;
     
@@ -798,13 +1510,14 @@ function draw(e) {
     if (currentTool === 'shape' && currentShape !== 'none') {
         const color = colorPicker.value;
         const size = parseInt(brushSize.value, 10);
-        drawShapePreview(currentShape, shapeStartX, shapeStartY, x, y, color, size);
+        drawShapePreview(currentShape, shapeStartX, shapeStartY, x, y, color, size, currentOpacity);
         return;
     }
     
     const color = isErasing ? '#FFFFFF' : colorPicker.value;
     const size = parseInt(brushSize.value, 10);
-    const effectiveSize = isErasing ? Math.min(size * 2, 20) : size;
+    const effectiveSize = isErasing ? Math.min(size * 2, 50) : size;
+    const opacity = isErasing ? 1 : currentOpacity;
     
     const lineData = {
         type: 'line',
@@ -813,11 +1526,12 @@ function draw(e) {
         x2: x,
         y2: y,
         color: color,
-        size: effectiveSize
+        size: effectiveSize,
+        opacity: opacity
     };
     
     // Draw locally immediately for responsiveness
-    drawLine(lastX, lastY, x, y, color, effectiveSize);
+    drawLine(lastX, lastY, x, y, color, effectiveSize, opacity);
     drawingHistory.push(lineData);
     
     // Performance: Batch strokes instead of sending every mousemove
@@ -893,12 +1607,13 @@ function stopDrawing(e) {
             x2: coords.x,
             y2: coords.y,
             color: color,
-            size: size
+            size: size,
+            opacity: currentOpacity
         };
         
         // Clear the preview and draw on actual canvas
         clearPreview();
-        drawShape(currentShape, shapeStartX, shapeStartY, coords.x, coords.y, color, size);
+        drawShape(currentShape, shapeStartX, shapeStartY, coords.x, coords.y, color, size, currentOpacity);
         drawingHistory.push(shapeData);
         socket.emit('draw', shapeData);
         addRecentColor(color);
@@ -910,7 +1625,8 @@ function stopDrawing(e) {
     isDrawing = false;
 }
 
-function drawLine(x1, y1, x2, y2, color, size) {
+function drawLine(x1, y1, x2, y2, color, size, opacity = 1) {
+    ctx.globalAlpha = opacity;
     ctx.strokeStyle = color;
     ctx.lineWidth = size;
     ctx.lineCap = 'round';
@@ -918,20 +1634,24 @@ function drawLine(x1, y1, x2, y2, color, size) {
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.stroke();
+    ctx.globalAlpha = 1;
 }
 
-function drawShape(shapeType, x1, y1, x2, y2, color, size) {
+function drawShape(shapeType, x1, y1, x2, y2, color, size, opacity = 1) {
+    ctx.globalAlpha = opacity;
     ctx.strokeStyle = color;
     ctx.lineWidth = size;
     ctx.lineCap = 'round';
-    ctx.beginPath();
+    ctx.lineJoin = 'round';
     
     switch (shapeType) {
         case 'rectangle':
+            ctx.beginPath();
             ctx.rect(x1, y1, x2 - x1, y2 - y1);
             ctx.stroke();
             break;
         case 'circle':
+            ctx.beginPath();
             const centerX = (x1 + x2) / 2;
             const centerY = (y1 + y2) / 2;
             const radiusX = Math.abs(x2 - x1) / 2;
@@ -940,23 +1660,62 @@ function drawShape(shapeType, x1, y1, x2, y2, color, size) {
             ctx.stroke();
             break;
         case 'line':
+            ctx.beginPath();
             ctx.moveTo(x1, y1);
             ctx.lineTo(x2, y2);
             ctx.stroke();
             break;
+        case 'triangle':
+            drawTrianglePath(ctx, x1, y1, x2, y2);
+            ctx.stroke();
+            break;
+        case 'arrow':
+            drawArrowPath(ctx, x1, y1, x2, y2);
+            ctx.stroke();
+            break;
+        case 'star':
+            drawStarPath(ctx, x1, y1, x2, y2);
+            ctx.stroke();
+            break;
     }
+    ctx.globalAlpha = 1;
 }
 
-// Flood fill algorithm - accounts for high-DPI scaling
+// Flood fill algorithm - uses Web Worker when available to prevent UI freezing
 function floodFill(startX, startY, fillColor) {
     // Scale coordinates for high-DPI canvas
     const scaledX = Math.floor(startX * canvasScale);
     const scaledY = Math.floor(startY * canvasScale);
     
     const imageData = ctx.getImageData(0, 0, drawingCanvas.width, drawingCanvas.height);
-    const data = imageData.data;
     const width = drawingCanvas.width;
     const height = drawingCanvas.height;
+    
+    // Use Web Worker if available
+    if (floodFillWorker) {
+        floodFillWorker.postMessage({
+            imageData: imageData,
+            startX: scaledX,
+            startY: scaledY,
+            fillColor: fillColor,
+            width: width,
+            height: height
+        });
+        
+        // Store fill action (using logical coordinates for server transmission)
+        const fillData = {
+            type: 'fill',
+            x: startX,
+            y: startY,
+            color: fillColor
+        };
+        drawingHistory.push(fillData);
+        socket.emit('draw', fillData);
+        return;
+    }
+    
+    // Fallback to synchronous fill if worker not available
+    const data = imageData.data;
     
     // Convert hex color to RGB
     const fillRGB = hexToRgb(fillColor);
@@ -1099,6 +1858,9 @@ function startTimer(seconds) {
     }, 1000);
 }
 
+// Track last warning sound time to avoid spamming
+let lastWarningTime = 0;
+
 function updateTimerDisplay(seconds) {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
@@ -1106,6 +1868,11 @@ function updateTimerDisplay(seconds) {
     
     if (seconds <= 10) {
         timerDisplay.classList.add('warning');
+        // Play warning sound at 10, 5, and 3 seconds (with debounce)
+        if ((seconds === 10 || seconds === 5 || seconds === 3) && Date.now() - lastWarningTime > 800) {
+            playSound('timerWarning');
+            lastWarningTime = Date.now();
+        }
     } else {
         timerDisplay.classList.remove('warning');
     }
@@ -1310,15 +2077,17 @@ socket.on('canvasState', (data) => {
     
     data.drawingData.forEach(stroke => {
         if (stroke.type === 'line') {
-            drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+            drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size, stroke.opacity || 1);
         } else if (stroke.type === 'shape') {
-            drawShape(stroke.shapeType, stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+            drawShape(stroke.shapeType, stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size, stroke.opacity || 1);
         } else if (stroke.type === 'fill') {
             performFillFromRemote(stroke.x, stroke.y, stroke.color);
         }
         drawingHistory.push(stroke);
     });
     
+    // Update canvas hash after resync
+    lastCanvasStateHash = computeCanvasHash();
     addGameMessage('Canvas synced!', 'info');
 });
 
@@ -1364,6 +2133,7 @@ socket.on('playerLeft', (data) => {
 });
 
 socket.on('roundStarted', (data) => {
+    playSound('roundStart');
     isSketcher = (data.sketcherId === myPlayerId);
     currentRound = data.currentRound || 1;
     totalRounds = data.totalRounds || 3;
@@ -1482,7 +2252,7 @@ socket.on('drawing', (data) => {
             isReceivingStroke = true;
         }
         
-        drawLine(data.x1, data.y1, data.x2, data.y2, data.color, data.size);
+        drawLine(data.x1, data.y1, data.x2, data.y2, data.color, data.size, data.opacity || 1);
         drawingHistory.push(data);
         
         // Reset stroke detection after a pause
@@ -1493,7 +2263,7 @@ socket.on('drawing', (data) => {
     } else if (data.type === 'shape') {
         // Save snapshot before remote shape for undo
         saveCanvasSnapshot();
-        drawShape(data.shapeType, data.x1, data.y1, data.x2, data.y2, data.color, data.size);
+        drawShape(data.shapeType, data.x1, data.y1, data.x2, data.y2, data.color, data.size, data.opacity || 1);
         drawingHistory.push(data);
         isReceivingStroke = false;
     } else if (data.type === 'fill') {
@@ -1543,7 +2313,7 @@ socket.on('drawingBatch', (data) => {
 // Performance: Draw continuous line segment from batched strokes
 function drawContinuousLine(current) {
     // Draw the current segment - smoothness comes from batched continuous points
-    drawLine(current.x1, current.y1, current.x2, current.y2, current.color, current.size);
+    drawLine(current.x1, current.y1, current.x2, current.y2, current.color, current.size, current.opacity || 1);
 }
 
 // Helper function for remote fill operations - accounts for high-DPI scaling
@@ -1600,6 +2370,9 @@ function performFillFromRemote(startX, startY, fillColor) {
 }
 
 socket.on('correctGuess', (data) => {
+    // Play sound effect
+    playSound('correctGuess');
+    
     // Add to chat as a system message announcement
     addSystemChatMessage(`🎉 ${data.playerName} guessed the word! (+${data.points} pts)`, 'correct-guess');
     
@@ -1627,6 +2400,7 @@ socket.on('wrongGuess', (data) => {
 
 socket.on('roundEnded', (data) => {
     stopTimer();
+    playSound('roundEnd');
     
     // Save replay data
     if (data.replayData) {
@@ -1704,16 +2478,26 @@ socket.on('error', (data) => {
     showError(data.message);
 });
 
-socket.on('disconnect', () => {
+socket.on('disconnect', (reason) => {
     stopTimer();
     stopPingInterval();
     updateLagIndicator('disconnected');
-    showError('Disconnected from server. Trying to reconnect...');
+    
+    // Show connection overlay with appropriate message
+    if (reason === 'io server disconnect') {
+        showConnectionOverlay('Disconnected', 'You were disconnected by the server.', true);
+    } else {
+        showConnectionOverlay('Reconnecting...', 'Connection lost. Attempting to reconnect...', false);
+    }
 });
 
-socket.on('connect_error', () => {
+socket.on('connect_error', (error) => {
     updateLagIndicator('disconnected');
-    showError('Failed to connect to server. Please check your connection.');
+    showConnectionOverlay('Connection Failed', 'Unable to connect to server. Please check your internet connection.', true);
+});
+
+socket.on('connect', () => {
+    hideConnectionOverlay();
 });
 
 // Reconnection handlers
@@ -2027,6 +2811,19 @@ socket.on('gameStateResync', (data) => {
     }
     
     addGameMessage('Game state synced with server', 'info');
+});
+
+// Close guess feedback (when guess is close but not correct)
+socket.on('closeGuess', (data) => {
+    // Play a special sound for close guess
+    playSound('reaction');
+    addSystemChatMessage(`🔥 ${data.playerName} is close!`, 'close-guess');
+});
+
+// Emoji reaction handling
+socket.on('emojiReaction', (data) => {
+    showEmojiReaction(data.playerName, data.emoji);
+    playSound('reaction');
 });
 
 // Fault tolerance: Request resync on visibility change (tab becomes active after being hidden for a while)

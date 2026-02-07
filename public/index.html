@@ -12,6 +12,15 @@
     <div id="app">
         <!-- Welcome Screen -->
         <div id="welcomeScreen" class="screen">
+            <div class="settings-buttons">
+                <button id="darkModeToggle" class="btn-icon" title="Toggle dark mode">🌙 Dark</button>
+                <button id="soundToggleBtn" class="btn-icon" title="Toggle sounds">🔊 Sound</button>
+                <div class="volume-control">
+                    <span class="volume-label">🔉</span>
+                    <input type="range" id="volumeSlider" min="0" max="100" value="50" title="Volume">
+                    <span id="volumeValue">50%</span>
+                </div>
+            </div>
             <h1>🎨 Sketcher</h1>
             <p>A multiplayer drawing guessing game</p>
             <div class="input-group">
@@ -31,7 +40,7 @@
 
         <!-- Lobby Screen -->
         <div id="lobbyScreen" class="screen hidden">
-            <h2>Lobby: <span id="lobbyIdDisplay"></span></h2>
+            <h2>Lobby: <span id="lobbyIdDisplay"></span> <button id="copyLobbyBtn" class="btn-copy" title="Copy lobby code">📋</button></h2>
             <div id="playersList">
                 <h3>Players:</h3>
                 <ul id="playersListItems"></ul>
@@ -146,14 +155,20 @@
                         </div>
                         <div class="tool-group">
                             <label>Size:</label>
-                            <input type="range" id="brushSize" min="1" max="20" value="3">
+                            <input type="range" id="brushSize" min="1" max="50" value="3">
                             <span id="brushSizeValue">3</span>
                         </div>
+                        <div class="tool-group">
+                            <label>Opacity:</label>
+                            <input type="range" id="brushOpacity" min="10" max="100" value="100">
+                            <span id="brushOpacityValue">100%</span>
+                        </div>
                         <div class="tool-group tool-buttons">
-                            <button id="penBtn" class="btn btn-primary active-tool" title="Pen tool">✏️ Pen</button>
-                            <button id="eraserBtn" class="btn btn-secondary" title="Eraser tool">🧹 Eraser</button>
-                            <button id="fillBtn" class="btn btn-secondary" title="Fill bucket">🪣 Fill</button>
-                            <button id="undoBtn" class="btn btn-secondary" title="Undo last action">↩️ Undo</button>
+                            <button id="penBtn" class="btn btn-primary active-tool" title="Pen tool (P)">✏️ Pen</button>
+                            <button id="eraserBtn" class="btn btn-secondary" title="Eraser tool (E)">🧹 Eraser</button>
+                            <button id="fillBtn" class="btn btn-secondary" title="Fill bucket (F)">🪣 Fill</button>
+                            <button id="eyedropperBtn" class="btn btn-secondary" title="Pick color from canvas (I)">💧 Pick</button>
+                            <button id="undoBtn" class="btn btn-secondary" title="Undo last action (Ctrl+Z)">↩️ Undo</button>
                         </div>
                         <div class="tool-group">
                             <label>Shape:</label>
@@ -162,16 +177,27 @@
                                 <option value="rectangle">Rectangle</option>
                                 <option value="circle">Circle/Ellipse</option>
                                 <option value="line">Straight Line</option>
+                                <option value="triangle">Triangle</option>
+                                <option value="arrow">Arrow</option>
+                                <option value="star">Star</option>
                             </select>
                         </div>
-                        <button id="clearCanvasBtn" class="btn btn-secondary clear-btn">Clear Canvas</button>
+                        <div class="tool-group tool-extras">
+                            <button id="gridToggleBtn" class="btn btn-secondary" title="Toggle grid overlay (G)">📐 Grid</button>
+                            <button id="clearCanvasBtn" class="btn btn-secondary" title="Clear canvas">🗑️ Clear</button>
+                            <button id="saveDrawingBtn" class="btn btn-secondary" title="Save drawing as PNG">💾 Save</button>
+                        </div>
                     </div>
                     
-                    <canvas id="drawingCanvas" width="800" height="600"></canvas>
+                    <div id="canvasWrapper" class="canvas-wrapper">
+                        <canvas id="gridCanvas" width="800" height="600"></canvas>
+                        <canvas id="drawingCanvas" width="800" height="600"></canvas>
+                    </div>
                     
                     <!-- Combined Chat and Guessing Panel -->
                     <div id="chatPanel" class="chat-panel">
                         <h4>💬 Chat & Guesses</h4>
+                        <div id="emojiReactions" class="emoji-reactions"></div>
                         <div id="chatMessages" class="chat-messages"></div>
                         <div id="guessInput" class="chat-input hidden">
                             <input type="text" id="guessField" placeholder="Type your guess..." maxlength="100">
@@ -227,6 +253,16 @@
 
         <!-- Error Messages -->
         <div id="errorMessage" class="error-message hidden"></div>
+        
+        <!-- Connection Recovery Overlay -->
+        <div id="connectionOverlay" class="connection-overlay hidden">
+            <div class="connection-content">
+                <div class="spinner"></div>
+                <h3 id="connectionStatus">Reconnecting...</h3>
+                <p id="connectionMessage">Please wait while we restore your connection</p>
+                <button id="reconnectBtn" class="btn btn-primary hidden">Retry Connection</button>
+            </div>
+        </div>
     </div>
 
     <script src="/socket.io/socket.io.js"></script>
