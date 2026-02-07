@@ -106,6 +106,8 @@ const waitingMessage = document.getElementById('waitingMessage');
 const lobbySettings = document.getElementById('lobbySettings');
 const roundsInput = document.getElementById('roundsInput');
 const drawTimeInput = document.getElementById('drawTimeInput');
+const maxHintsInput = document.getElementById('maxHintsInput');
+const settingsViewMode = document.getElementById('settingsViewMode');
 const leaveLobbyBtn = document.getElementById('leaveLobbyBtn');
 
 const topicChoices = document.getElementById('topicChoices');
@@ -146,13 +148,14 @@ const emojiReactionsContainer = document.getElementById('emojiReactions');
 const currentSketcherInfo = document.getElementById('currentSketcherInfo');
 const topicInfo = document.getElementById('topicInfo');
 const roundInfo = document.getElementById('roundInfo');
-const packInfo = document.getElementById('packInfo');
 const timerDisplay = document.getElementById('timerDisplay');
 const playersScoresList = document.getElementById('playersScoresList');
 const gameMessages = document.getElementById('gameMessages');
 const endGameBtn = document.getElementById('endGameBtn');
-const leaveGameBtn = document.getElementById('leaveGameBtn');
 const lagIndicator = document.getElementById('lagIndicator');
+const leaveGameBtn = document.getElementById('leaveGameBtn');
+const wordPackInfo = document.getElementById('wordPackInfo');
+const saveReplayBtn = document.getElementById('saveReplayBtn');
 
 const revealedTopic = document.getElementById('revealedTopic');
 const finalScoresList = document.getElementById('finalScoresList');
@@ -193,6 +196,10 @@ const speedBtns = document.querySelectorAll('.speed-btn');
 let replayCtx = replayCanvas ? replayCanvas.getContext('2d') : null;
 let lastReplayData = [];
 let replaySpeed = 1; // Default replay speed multiplier
+let currentSketcherName = ''; // Track current sketcher's name
+let guessedPlayerNames = new Set(); // Track players who guessed correctly this round
+let currentWordPackDifficulties = [];
+let currentWordPackCategories = [];
 
 // Podium elements
 const podiumFirst = document.getElementById('podiumFirst');
@@ -208,9 +215,6 @@ let myPlayerName = null;
 let currentLobbyId = null;
 let isHost = false;
 let isSketcher = false;
-let currentSketcherName = ''; // Track current sketcher's name
-let currentDifficulties = [];
-let currentCategories = [];
 let isDrawing = false;
 let isErasing = false;
 let isFilling = false;
@@ -320,13 +324,6 @@ function handleFloodFillResult(e) {
 
 // Initialize worker on load
 initFloodFillWorker();
-
-// Helper function to properly clear the drawing canvas (fill with white)
-function clearDrawingCanvas() {
-    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, drawingCanvas.width, drawingCanvas.height);
-}
 
 // QOL: Load persistent settings from localStorage
 function loadPersistentSettings() {
@@ -465,11 +462,26 @@ joinBtn.addEventListener('click', () => {
 startGameBtn.addEventListener('click', () => {
     const rounds = parseInt(roundsInput.value) || 3;
     const drawTime = parseInt(drawTimeInput.value) || 90;
-    socket.emit('startGame', { rounds: rounds, drawTime: drawTime });
+    const maxHints = parseInt(maxHintsInput.value);
+    socket.emit('startGame', { rounds: rounds, drawTime: drawTime, maxHints: maxHints });
 });
 
+// Emit settings updates when host changes them
+function emitSettingsUpdate() {
+    if (!isHost) return;
+    socket.emit('updateGameSettings', {
+        rounds: parseInt(roundsInput.value) || 3,
+        drawTime: parseInt(drawTimeInput.value) || 90,
+        maxHints: parseInt(maxHintsInput.value)
+    });
+}
+
+if (roundsInput) roundsInput.addEventListener('change', emitSettingsUpdate);
+if (drawTimeInput) drawTimeInput.addEventListener('change', emitSettingsUpdate);
+if (maxHintsInput) maxHintsInput.addEventListener('change', emitSettingsUpdate);
+
 clearCanvasBtn.addEventListener('click', () => {
-    clearDrawingCanvas();
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     drawingHistory = [];
     canvasSnapshots = [];
     socket.emit('draw', { type: 'clear' });
@@ -598,6 +610,34 @@ if (saveDrawingBtn) {
     saveDrawingBtn.addEventListener('click', saveDrawingAsPNG);
 }
 
+// Save replay as PNG (from round end screen)
+if (saveReplayBtn) {
+    saveReplayBtn.addEventListener('click', saveReplayAsPNG);
+}
+
+function saveReplayAsPNG() {
+    if (!replayCanvas) return;
+    
+    // Create a temporary canvas with white background
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = replayCanvas.width;
+    tempCanvas.height = replayCanvas.height;
+    const tempCtx = tempCanvas.getContext('2d');
+    
+    // Fill with white background
+    tempCtx.fillStyle = '#ffffff';
+    tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
+    
+    // Draw the replay canvas content
+    tempCtx.drawImage(replayCanvas, 0, 0);
+    
+    // Create download link
+    const link = document.createElement('a');
+    link.download = `sketcher-drawing-${Date.now()}.png`;
+    link.href = tempCanvas.toDataURL('image/png');
+    link.click();
+}
+
 function saveDrawingAsPNG() {
     // Create a temporary canvas with white background
     const tempCanvas = document.createElement('canvas');
@@ -724,7 +764,7 @@ if (leaveLobbyBtn) {
     });
 }
 
-// Leave game button (on game screen)
+// Leave game button (during active game)
 if (leaveGameBtn) {
     leaveGameBtn.addEventListener('click', () => {
         if (confirm('Are you sure you want to leave the game?')) {
@@ -763,6 +803,66 @@ if (saveCustomWordsBtn) {
         // Show confirmation status
         showSaveStatus(customWordsStatus);
     });
+}
+
+// Settings visibility helpers
+function setSettingsEditable(editable) {
+    const inputs = [roundsInput, drawTimeInput, maxHintsInput, customWordsInput, useCustomWordsOnly];
+    const buttons = [saveCustomWordsBtn, diffEasy, diffMedium, diffHard, catGeneral, catAnimals, catFood, catGaming, catAnime];
+    
+    inputs.forEach(input => {
+        if (input) input.disabled = !editable;
+    });
+    
+    buttons.forEach(btn => {
+        if (btn) {
+            btn.disabled = !editable;
+            // Let CSS handle the disabled styling - don't override with inline styles
+        }
+    });
+    
+    // Update view mode label
+    if (settingsViewMode) {
+        settingsViewMode.textContent = editable ? '' : '(View Only)';
+    }
+}
+
+function applySettingsFromServer(settings) {
+    if (roundsInput && settings.rounds !== undefined) {
+        roundsInput.value = settings.rounds;
+    }
+    if (drawTimeInput && settings.drawTime !== undefined) {
+        drawTimeInput.value = settings.drawTime;
+    }
+    if (maxHintsInput && settings.maxHints !== undefined) {
+        maxHintsInput.value = settings.maxHints;
+    }
+    
+    // Update difficulty toggles
+    if (settings.difficulties) {
+        if (diffEasy) diffEasy.classList.toggle('active', settings.difficulties.includes('easy'));
+        if (diffMedium) diffMedium.classList.toggle('active', settings.difficulties.includes('medium'));
+        if (diffHard) diffHard.classList.toggle('active', settings.difficulties.includes('hard'));
+    }
+    
+    // Update category toggles
+    if (settings.categories) {
+        if (catGeneral) catGeneral.classList.toggle('active', settings.categories.includes('general'));
+        if (catAnimals) catAnimals.classList.toggle('active', settings.categories.includes('animals'));
+        if (catFood) catFood.classList.toggle('active', settings.categories.includes('food'));
+        if (catGaming) catGaming.classList.toggle('active', settings.categories.includes('gaming'));
+        if (catAnime) catAnime.classList.toggle('active', settings.categories.includes('anime'));
+    }
+    
+    // Update custom words info
+    if (settings.customWordsCount !== undefined && customWordsInput) {
+        if (settings.customWordsCount > 0 && !isHost) {
+            customWordsInput.placeholder = `Host has ${settings.customWordsCount} custom word(s)`;
+        }
+    }
+    if (useCustomWordsOnly && settings.useCustomWordsOnly !== undefined) {
+        useCustomWordsOnly.checked = settings.useCustomWordsOnly;
+    }
 }
 
 // Word packs - auto-save on change
@@ -973,8 +1073,8 @@ function playReplay(replayData) {
                 action.opacity || 1
             );
         } else if (action.type === 'fill') {
-            // Replay fill operation
-            replayFill(
+            // Perform fill on replay canvas
+            drawReplayFill(
                 Math.floor(action.x * scaleX),
                 Math.floor(action.y * scaleY),
                 action.color
@@ -1049,23 +1149,25 @@ function drawReplayShape(shapeType, x1, y1, x2, y2, color, size, opacity = 1) {
     replayCtx.globalAlpha = 1;
 }
 
-// Replay fill operation on replay canvas
-function replayFill(startX, startY, fillColor) {
+// Flood fill for replay canvas
+function drawReplayFill(startX, startY, fillColor) {
     if (!replayCtx || !replayCanvas) return;
     
-    const imageData = replayCtx.getImageData(0, 0, replayCanvas.width, replayCanvas.height);
-    const data = imageData.data;
     const width = replayCanvas.width;
     const height = replayCanvas.height;
+    const imageData = replayCtx.getImageData(0, 0, width, height);
+    const data = imageData.data;
     
     const fillRGB = hexToRgb(fillColor);
     if (!fillRGB) return;
     
+    // Get target color at start position
     const startIdx = (startY * width + startX) * 4;
     const targetR = data[startIdx];
     const targetG = data[startIdx + 1];
     const targetB = data[startIdx + 2];
     
+    // Don't fill if same color
     if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b) {
         return;
     }
@@ -1121,10 +1223,12 @@ socket.on('returnedToLobby', () => {
         startGameBtn.classList.remove('hidden');
         lobbySettings.classList.remove('hidden');
         waitingMessage.classList.add('hidden');
+        setSettingsEditable(true);
     } else {
         startGameBtn.classList.add('hidden');
-        lobbySettings.classList.add('hidden');
+        lobbySettings.classList.remove('hidden'); // Show to all, but read-only
         waitingMessage.classList.remove('hidden');
+        setSettingsEditable(false);
     }
 });
 
@@ -1182,7 +1286,18 @@ function setTool(tool) {
 // Grid overlay functions
 function initGridCanvas() {
     if (gridCanvas) {
+        const dpr = window.devicePixelRatio || 1;
+        const displayWidth = 800;
+        const displayHeight = 600;
+        
+        // Scale grid canvas for high-DPI displays
+        gridCanvas.width = displayWidth * dpr;
+        gridCanvas.height = displayHeight * dpr;
+        gridCanvas.style.width = displayWidth + 'px';
+        gridCanvas.style.height = displayHeight + 'px';
+        
         gridCtx = gridCanvas.getContext('2d');
+        gridCtx.scale(dpr, dpr);
         gridCanvas.style.pointerEvents = 'none';
     }
 }
@@ -1198,7 +1313,11 @@ function toggleGrid() {
 function drawGrid() {
     if (!gridCtx || !gridCanvas) return;
     
-    gridCtx.clearRect(0, 0, gridCanvas.width, gridCanvas.height);
+    // Use display dimensions (800x600) since context is scaled
+    const displayWidth = 800;
+    const displayHeight = 600;
+    
+    gridCtx.clearRect(0, 0, displayWidth, displayHeight);
     
     if (!gridVisible) return;
     
@@ -1207,18 +1326,18 @@ function drawGrid() {
     gridCtx.lineWidth = 1;
     
     // Draw vertical lines
-    for (let x = gridSize; x < gridCanvas.width; x += gridSize) {
+    for (let x = gridSize; x < displayWidth; x += gridSize) {
         gridCtx.beginPath();
         gridCtx.moveTo(x, 0);
-        gridCtx.lineTo(x, gridCanvas.height);
+        gridCtx.lineTo(x, displayHeight);
         gridCtx.stroke();
     }
     
     // Draw horizontal lines
-    for (let y = gridSize; y < gridCanvas.height; y += gridSize) {
+    for (let y = gridSize; y < displayHeight; y += gridSize) {
         gridCtx.beginPath();
         gridCtx.moveTo(0, y);
-        gridCtx.lineTo(gridCanvas.width, y);
+        gridCtx.lineTo(displayWidth, y);
         gridCtx.stroke();
     }
     
@@ -1228,14 +1347,14 @@ function drawGrid() {
     
     // Vertical center
     gridCtx.beginPath();
-    gridCtx.moveTo(gridCanvas.width / 2, 0);
-    gridCtx.lineTo(gridCanvas.width / 2, gridCanvas.height);
+    gridCtx.moveTo(displayWidth / 2, 0);
+    gridCtx.lineTo(displayWidth / 2, displayHeight);
     gridCtx.stroke();
     
     // Horizontal center
     gridCtx.beginPath();
-    gridCtx.moveTo(0, gridCanvas.height / 2);
-    gridCtx.lineTo(gridCanvas.width, gridCanvas.height / 2);
+    gridCtx.moveTo(0, displayHeight / 2);
+    gridCtx.lineTo(displayWidth, displayHeight / 2);
     gridCtx.stroke();
 }
 
@@ -1312,6 +1431,7 @@ brushSize.addEventListener('input', (e) => {
 function initPreviewCanvas() {
     if (!previewCanvas) {
         previewCanvas = document.createElement('canvas');
+        previewCanvas.id = 'previewCanvas';
         previewCanvas.width = drawingCanvas.width;
         previewCanvas.height = drawingCanvas.height;
         previewCanvas.style.position = 'absolute';
@@ -1321,19 +1441,12 @@ function initPreviewCanvas() {
         previewCanvas.style.width = '100%';
         previewCanvas.style.height = '100%';
         previewCanvas.style.borderRadius = '12px';
-        previewCanvas.style.zIndex = '10'; // Above drawing canvas
+        previewCanvas.style.zIndex = '10';
         
-        // Position the preview canvas over the drawing canvas
-        const canvasContainer = drawingCanvas.parentElement;
-        if (canvasContainer) {
-            const wrapper = document.createElement('div');
-            wrapper.style.position = 'relative';
-            wrapper.style.display = 'inline-block';
-            wrapper.style.width = '100%';
-            wrapper.style.maxWidth = '800px';
-            drawingCanvas.parentNode.insertBefore(wrapper, drawingCanvas);
-            wrapper.appendChild(drawingCanvas);
-            wrapper.appendChild(previewCanvas);
+        // Append to existing canvas wrapper
+        const canvasWrapper = document.getElementById('canvasWrapper');
+        if (canvasWrapper) {
+            canvasWrapper.appendChild(previewCanvas);
         }
         
         previewCtx = previewCanvas.getContext('2d');
@@ -2047,13 +2160,12 @@ function updatePlayersScores(players) {
     players.forEach(player => {
         const li = document.createElement('li');
         
-        // Highlight players who have guessed correctly
-        if (player.hasGuessed) {
-            li.classList.add('guessed-correct');
-        }
-        
         const nameSpan = document.createElement('span');
         nameSpan.className = 'player-name';
+        // Highlight players who guessed correctly
+        if (guessedPlayerNames.has(player.name)) {
+            nameSpan.classList.add('guessed-correct');
+        }
         nameSpan.textContent = `${player.name}: ${player.score} pts`;
         li.appendChild(nameSpan);
         
@@ -2191,7 +2303,7 @@ socket.on('canvasState', (data) => {
     if (!data.drawingData) return;
     
     // Clear and redraw from server state
-    clearDrawingCanvas();
+    ctx.clearRect(0, 0, 800, 600);
     drawingHistory = [];
     canvasSnapshots = [];
     
@@ -2221,6 +2333,9 @@ socket.on('lobbyCreated', (data) => {
     lobbySettings.classList.remove('hidden');
     waitingMessage.classList.add('hidden');
     
+    // Enable settings for host
+    setSettingsEditable(true);
+    
     // Save session data
     sessionStorage.setItem('lobbyId', currentLobbyId);
     sessionStorage.setItem('isHost', 'true');
@@ -2231,12 +2346,21 @@ socket.on('lobbyCreated', (data) => {
 
 socket.on('lobbyJoined', (data) => {
     currentLobbyId = data.lobbyId;
+    isHost = false; // Joining a lobby means you're not the host
     lobbyIdDisplay.textContent = currentLobbyId;
     updatePlayersList(data.players);
     showScreen(lobbyScreen);
     startGameBtn.classList.add('hidden');
-    lobbySettings.classList.add('hidden');
+    lobbySettings.classList.remove('hidden'); // Show settings to all players
     waitingMessage.classList.remove('hidden');
+    
+    // Disable settings for non-host (view only)
+    setSettingsEditable(false);
+    
+    // Populate settings from server
+    if (data.settings) {
+        applySettingsFromServer(data.settings);
+    }
     
     // Save session data
     sessionStorage.setItem('lobbyId', currentLobbyId);
@@ -2260,11 +2384,18 @@ socket.on('roundStarted', (data) => {
     isSketcher = (data.sketcherId === myPlayerId);
     currentRound = data.currentRound || 1;
     totalRounds = data.totalRounds || 3;
-    currentSketcherName = data.sketcherName || 'Sketcher';
     
-    // Store pack info
-    if (data.difficulties) currentDifficulties = data.difficulties;
-    if (data.categories) currentCategories = data.categories;
+    // Clear tracking for new round
+    guessedPlayerNames.clear();
+    
+    // Get sketcher name from players
+    currentSketcherName = '';
+    if (data.players) {
+        const sketcher = data.players.find(p => p.id === data.sketcherId);
+        if (sketcher) {
+            currentSketcherName = sketcher.name;
+        }
+    }
     
     // Store and display players
     if (data.players) {
@@ -2272,19 +2403,17 @@ socket.on('roundStarted', (data) => {
         updatePlayersScores(currentPlayers);
     }
     
-    roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
-    
-    // Display pack info
-    if (packInfo) {
-        const diffText = currentDifficulties.map(d => d.charAt(0).toUpperCase() + d.slice(1)).join(', ');
-        const catText = currentCategories.map(c => c.charAt(0).toUpperCase() + c.slice(1)).join(', ');
-        packInfo.innerHTML = `<small>📦 ${diffText} | ${catText}</small>`;
+    // Update word pack info display
+    if (wordPackInfo && data.difficulties && data.categories) {
+        currentWordPackDifficulties = data.difficulties;
+        currentWordPackCategories = data.categories;
+        const diffText = data.difficulties.map(d => d.charAt(0).toUpperCase() + d.slice(1)).join(', ');
+        const catText = data.categories.map(c => c.charAt(0).toUpperCase() + c.slice(1)).join(', ');
+        wordPackInfo.innerHTML = `<strong>Difficulty:</strong> ${diffText}<br><strong>Categories:</strong> ${catText}`;
     }
     
+    roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
     stopTimer();
-    
-    // Clear canvas for new round (fixes old drawing being visible)
-    clearDrawingCanvas();
     
     // Reset drawing tools for new round
     setTool('pen');
@@ -2292,6 +2421,9 @@ socket.on('roundStarted', (data) => {
     canvasSnapshots = [];
     if (shapeSelect) shapeSelect.value = 'none';
     currentShape = 'none';
+    
+    // Clear canvas for all players at round start
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     
     if (isSketcher) {
         showScreen(topicSelectionScreen);
@@ -2301,7 +2433,7 @@ socket.on('roundStarted', (data) => {
         canGuess = true;
         hasGuessedCorrectly = false;
         if (unifiedInput) unifiedInput.placeholder = 'Type your guess or message...';
-        currentSketcherInfo.textContent = `Waiting for ${currentSketcherName} to choose a topic...`;
+        currentSketcherInfo.textContent = `${currentSketcherName} is choosing a word...`;
         topicInfo.textContent = '';
         // Clear chat messages for new round
         if (chatMessages) chatMessages.innerHTML = '';
@@ -2331,7 +2463,7 @@ socket.on('topicChoices', (data) => {
             topicInfo.innerHTML = `<strong>Draw: ${topic}</strong>`;
             // Clear chat messages for new round
             if (chatMessages) chatMessages.innerHTML = '';
-            clearDrawingCanvas();
+            ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
             drawingHistory = [];
             canvasSnapshots = [];
             
@@ -2352,9 +2484,9 @@ socket.on('topicChoices', (data) => {
 socket.on('topicSelected', (data) => {
     if (!isSketcher) {
         currentSketcherInfo.textContent = `${currentSketcherName} is drawing...`;
-        // Show word hint with underscores preserving spaces (e.g., "___ _____" for "Ice Cream")
-        topicInfo.innerHTML = `<span class="word-hint">${data.wordHint}</span>`;
-        clearDrawingCanvas();
+        // Show word hint with underscores preserving spaces (e.g., \"___ _____\" for \"Ice Cream\")
+        topicInfo.innerHTML = `<span class=\"word-hint\">${data.wordHint}</span>`;
+        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
         
         // Sync any existing drawing data
         if (data.drawingData && data.drawingData.length > 0) {
@@ -2363,8 +2495,10 @@ socket.on('topicSelected', (data) => {
                     drawLine(stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
                 } else if (stroke.type === 'shape') {
                     drawShape(stroke.shapeType, stroke.x1, stroke.y1, stroke.x2, stroke.y2, stroke.color, stroke.size);
+                } else if (stroke.type === 'fill') {
+                    // Apply fill operation
+                    performFillFromRemote(stroke.x, stroke.y, stroke.color);
                 }
-                // Note: fill operations are complex to replay, skipping for now
             });
         }
         
@@ -2382,7 +2516,7 @@ socket.on('topicSelected', (data) => {
 
 socket.on('drawing', (data) => {
     if (data.type === 'clear') {
-        clearDrawingCanvas();
+        ctx.clearRect(0, 0, 800, 600); // Use logical dimensions
         drawingHistory = [];
         canvasSnapshots = [];
         isReceivingStroke = false;
@@ -2476,10 +2610,8 @@ function performFillFromRemote(startX, startY, fillColor) {
     const targetR = data[startIdx];
     const targetG = data[startIdx + 1];
     const targetB = data[startIdx + 2];
-    const targetA = data[startIdx + 3];
     
-    // Don't fill if target is same as fill color with full alpha
-    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b && targetA === 255) {
+    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b) {
         return;
     }
     
@@ -2496,8 +2628,7 @@ function performFillFromRemote(startX, startY, fillColor) {
         
         const idx = (y * width + x) * 4;
         
-        // Use alpha-aware color matching for consistent fill behavior
-        if (!colorsMatchWithAlpha(data[idx], data[idx + 1], data[idx + 2], data[idx + 3], targetR, targetG, targetB, targetA)) {
+        if (!colorsMatch(data[idx], data[idx + 1], data[idx + 2], targetR, targetG, targetB)) {
             continue;
         }
         
@@ -2518,22 +2649,25 @@ socket.on('correctGuess', (data) => {
     // Play sound effect
     playSound('correctGuess');
     
+    // Track player who guessed correctly for green highlighting
+    guessedPlayerNames.add(data.playerName);
+    
     // Add to chat as a system message announcement
     addSystemChatMessage(`🎉 ${data.playerName} guessed the word! (+${data.points} pts)`, 'correct-guess');
     
-    // Update scores display
+    // Update scores display (will now show green highlight for correct guessers)
     if (data.players) {
         currentPlayers = data.players;
         updatePlayersScores(currentPlayers);
     }
     
-    // Disable guess input if this player guessed correctly
-    if (data.playerId === myPlayerId) {
+    // Disable guess input and reveal word if this player guessed correctly
+    if (data.playerName === myPlayerName) {
         hasGuessedCorrectly = true;
         if (unifiedInput) unifiedInput.placeholder = 'You guessed correctly! Chat only now.';
-        // Reveal the word only for the player who guessed correctly
-        if (topicInfo && data.word) {
-            topicInfo.innerHTML = `<span class="word-revealed">✅ ${data.word}</span>`;
+        // Reveal the word to the player who guessed correctly
+        if (data.topic && topicInfo) {
+            topicInfo.innerHTML = `<span class="word-revealed">The word was: <strong>${data.topic}</strong></span>`;
         }
     }
 });
@@ -2660,14 +2794,15 @@ socket.on('rejoinSuccess', (data) => {
     // Restore to appropriate screen based on game state
     if (data.gameState === 'waiting') {
         showScreen(lobbyScreen);
+        lobbySettings.classList.remove('hidden'); // Show settings to all
         if (isHost) {
             startGameBtn.classList.remove('hidden');
-            lobbySettings.classList.remove('hidden');
             waitingMessage.classList.add('hidden');
+            setSettingsEditable(true);
         } else {
             startGameBtn.classList.add('hidden');
-            lobbySettings.classList.add('hidden');
             waitingMessage.classList.remove('hidden');
+            setSettingsEditable(false);
         }
     } else if (data.gameState === 'choosing') {
         isSketcher = data.isSketcher;
@@ -2698,7 +2833,7 @@ socket.on('rejoinSuccess', (data) => {
         updatePlayersScores(data.players);
         
         // Clear and redraw canvas
-        clearDrawingCanvas();
+        ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
         if (data.drawingData && data.drawingData.length > 0) {
             data.drawingData.forEach(stroke => {
                 if (stroke.type === 'line') {
@@ -2737,14 +2872,15 @@ socket.on('rejoinSuccess', (data) => {
         }
     } else if (data.gameState === 'finished') {
         showScreen(lobbyScreen);
+        lobbySettings.classList.remove('hidden'); // Show settings to all
         if (isHost) {
             startGameBtn.classList.remove('hidden');
-            lobbySettings.classList.remove('hidden');
             waitingMessage.classList.add('hidden');
+            setSettingsEditable(true);
         } else {
             startGameBtn.classList.add('hidden');
-            lobbySettings.classList.add('hidden');
             waitingMessage.classList.remove('hidden');
+            setSettingsEditable(false);
         }
     }
     
@@ -2853,9 +2989,13 @@ socket.on('wordPacksUpdated', (data) => {
 });
 
 socket.on('settingsChanged', (data) => {
-    // Non-host players receive settings updates
-    if (!isHost) {
-        addSystemChatMessage('Host changed word pack settings.', 'system');
+    // All players receive settings updates, but only non-hosts need to apply them
+    // (hosts already have the correct values in their UI)
+    if (data.settings) {
+        if (!isHost) {
+            applySettingsFromServer(data.settings);
+            addSystemChatMessage('Host updated game settings.', 'system');
+        }
     }
 });
 
@@ -2894,16 +3034,17 @@ socket.on('roundSkipped', (data) => {
     
     // Show lobby or waiting screen based on host status
     showScreen(lobbyScreen);
+    lobbySettings.classList.remove('hidden'); // Show settings to all
     if (isHost) {
         startGameBtn.classList.remove('hidden');
-        lobbySettings.classList.remove('hidden');
         waitingMessage.classList.add('hidden');
         startGameBtn.textContent = 'Start Next Round';
+        setSettingsEditable(true);
     } else {
         startGameBtn.classList.add('hidden');
-        lobbySettings.classList.add('hidden');
         waitingMessage.classList.remove('hidden');
         waitingMessage.textContent = 'Waiting for host to start next round...';
+        setSettingsEditable(false);
     }
 });
 
@@ -2941,7 +3082,7 @@ socket.on('gameStateResync', (data) => {
     roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
     
     // Restore canvas state
-    clearDrawingCanvas();
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     drawingHistory = [];
     if (data.drawingData && data.drawingData.length > 0) {
         data.drawingData.forEach(stroke => {

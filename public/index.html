@@ -47,8 +47,8 @@
                 <ul id="playersListItems"></ul>
             </div>
             
-            <div id="lobbySettings" class="lobby-settings">
-                <h3>Game Settings</h3>
+            <div id="lobbySettings" class="lobby-settings hidden">
+                <h3>Game Settings <span id="settingsViewMode" class="view-mode-label"></span></h3>
                 <div class="setting-group">
                     <label for="roundsInput">Number of Rounds:</label>
                     <input type="number" id="roundsInput" min="1" max="20" value="3" step="1">
@@ -56,6 +56,15 @@
                 <div class="setting-group">
                     <label for="drawTimeInput">Draw Time (seconds):</label>
                     <input type="number" id="drawTimeInput" min="30" max="300" value="90" step="1">
+                </div>
+                <div class="setting-group">
+                    <label for="maxHintsInput">Hints per Round:</label>
+                    <select id="maxHintsInput">
+                        <option value="0">None</option>
+                        <option value="1">1 hint</option>
+                        <option value="2">2 hints</option>
+                        <option value="3" selected>3 hints</option>
+                    </select>
                 </div>
                 
                 <!-- Word Pack Settings -->
@@ -112,7 +121,6 @@
                     <div id="gameInfo">
                         <h3>Game Info</h3>
                         <div id="roundInfo" class="round-info"></div>
-                        <div id="packInfo" class="pack-info"></div>
                         <div id="timerDisplay" class="timer-display"></div>
                         <div id="lagIndicator" class="lag-indicator" title="Connection quality">
                             <span class="lag-dot"></span>
@@ -125,13 +133,13 @@
                         <h3>Players & Scores</h3>
                         <ul id="playersScoresList"></ul>
                     </div>
+                    <div id="wordPackInfo" class="word-pack-info"></div>
                     <button id="endGameBtn" class="btn btn-danger hidden">End Game</button>
-                    <button id="leaveGameBtn" class="btn btn-danger leave-btn">Leave Lobby</button>
+                    <button id="leaveGameBtn" class="btn btn-secondary leave-game-btn">Leave Lobby</button>
                 </div>
                 
                 <div class="game-main">
-                    <div class="canvas-area">
-                        <div id="drawingTools" class="drawing-tools hidden">
+                    <div id="drawingTools" class="drawing-tools hidden">
                         <h3>Drawing Tools</h3>
                         <div class="tool-group">
                             <label>Color:</label>
@@ -194,7 +202,6 @@
                         <canvas id="gridCanvas" width="800" height="600"></canvas>
                         <canvas id="drawingCanvas" width="800" height="600"></canvas>
                     </div>
-                    </div>
                     
                     <!-- Combined Chat and Guessing Panel -->
                     <div id="chatPanel" class="chat-panel">
@@ -225,7 +232,7 @@
                 <canvas id="replayCanvas" width="400" height="300"></canvas>
                 <div class="replay-controls">
                     <button id="playReplayBtn" class="btn btn-secondary">▶️ Play Replay</button>
-                    <button id="saveDrawingBtn" class="btn btn-secondary" title="Save drawing as PNG">💾 Save</button>
+                    <button id="saveReplayBtn" class="btn btn-secondary" title="Save drawing as PNG">💾 Save</button>
                     <div class="speed-controls">
                         <span>Speed:</span>
                         <button class="speed-btn" data-speed="0.5">0.5x</button>

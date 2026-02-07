@@ -215,7 +215,7 @@ function getRandomTopics(count = 3, lobby = null) {
         } else {
             wordPool = [...getWordPoolFromPacks(lobby), ...lobby.customWords];
         }
-    } else if (lobby && (lobby.selectedDifficulties || lobby.selectedCategories)) {
+    } else if (lobby && (lobby.selectedDifficulties.length > 0 || lobby.selectedCategories.length > 0)) {
         wordPool = getWordPoolFromPacks(lobby);
     } else {
         wordPool = [...defaultTopics];
@@ -275,6 +275,7 @@ function createLobby(lobbyId, creatorId, creatorName) {
         hintTimer: null, // Timer for hint reveals
         currentHint: '', // Current hint state
         revealedIndices: [], // Indices of revealed letters
+        maxHints: 3, // Maximum hints per round (0 = no hints)
         sketcherOrder: [],
         shouldResetScores: false,
         customWords: [], // Custom words added by host
@@ -410,18 +411,45 @@ function revealRandomLetter(lobby) {
 // Start hint timer - reveals letters progressively during drawing time
 // Performance: Also sends authoritative timer ticks to clients
 function startHintTimer(lobby, totalTime) {
+    // If maxHints is 0, only run timer for authoritative ticks
+    if (lobby.maxHints === 0) {
+        const startTime = Date.now();
+        let lastTickTime = 0;
+        
+        lobby.hintTimer = setInterval(() => {
+            const elapsed = (Date.now() - startTime) / 1000;
+            const remaining = Math.max(0, totalTime - elapsed);
+            
+            const now = Date.now();
+            if (now - lastTickTime >= TIMER_TICK_INTERVAL) {
+                lastTickTime = now;
+                io.to(lobby.id).emit('timerTick', {
+                    timeRemaining: Math.floor(remaining)
+                });
+            }
+            
+            if (remaining <= 0) {
+                clearInterval(lobby.hintTimer);
+                lobby.hintTimer = null;
+            }
+        }, 1000);
+        return;
+    }
+    
     const hintIntervals = [];
     
-    // Calculate hint reveal times based on draw time
-    // Hints reveal when elapsed time reaches these percentages of total time
-    if (totalTime >= 45) {
-        hintIntervals.push(Math.floor(totalTime * 0.67)); // ~60s elapsed for 90s total (~30s remaining)
+    // Calculate hint reveal times based on draw time and maxHints
+    // Distribute hints evenly across the round time
+    const numHints = Math.min(lobby.maxHints, 3); // Cap at 3 intervals for timing
+    
+    if (numHints >= 1 && totalTime >= 30) {
+        hintIntervals.push(Math.floor(totalTime * 0.67)); // ~67% elapsed
     }
-    if (totalTime >= 30) {
-        hintIntervals.push(Math.floor(totalTime * 0.5)); // ~45s elapsed for 90s total (~45s remaining)
+    if (numHints >= 2 && totalTime >= 45) {
+        hintIntervals.push(Math.floor(totalTime * 0.5)); // ~50% elapsed
     }
-    if (totalTime >= 60) {
-        hintIntervals.push(Math.floor(totalTime * 0.33)); // ~30s elapsed for 90s total (~60s remaining)
+    if (numHints >= 3 && totalTime >= 60) {
+        hintIntervals.push(Math.floor(totalTime * 0.33)); // ~33% elapsed
     }
     
     const startTime = Date.now();
@@ -768,7 +796,16 @@ io.on('connection', (socket) => {
         
         socket.emit('lobbyJoined', {
             lobbyId: data.lobbyId,
-            players: Array.from(lobby.players.values())
+            players: Array.from(lobby.players.values()),
+            settings: {
+                rounds: lobby.totalRounds,
+                drawTime: lobby.drawTime,
+                maxHints: lobby.maxHints,
+                difficulties: lobby.selectedDifficulties,
+                categories: lobby.selectedCategories,
+                customWordsCount: lobby.customWords.length,
+                useCustomWordsOnly: lobby.useCustomWordsOnly
+            }
         });
         
         io.to(data.lobbyId).emit('playerJoined', {
@@ -799,17 +836,15 @@ io.on('connection', (socket) => {
             if (data.drawTime && Number.isInteger(data.drawTime)) {
                 lobby.drawTime = Math.min(Math.max(data.drawTime, 30), 300);
             }
+            if (data.maxHints !== undefined && Number.isInteger(data.maxHints)) {
+                lobby.maxHints = Math.min(Math.max(data.maxHints, 0), 10);
+            }
         }
         
         startRound(lobby);
         
-        // Get sketcher name for display
-        const sketcherPlayer = lobby.players.get(lobby.currentSketcherId);
-        const sketcherName = sketcherPlayer ? sketcherPlayer.name : 'Sketcher';
-        
         io.to(socket.lobbyId).emit('roundStarted', {
             sketcherId: lobby.currentSketcherId,
-            sketcherName: sketcherName,
             gameState: lobby.gameState,
             currentRound: lobby.currentRound,
             totalRounds: lobby.totalRounds,
@@ -1167,13 +1202,22 @@ io.on('connection', (socket) => {
                 points: points
             });
             
-            io.to(socket.lobbyId).emit('correctGuess', {
+            // Send correct guess notification to everyone (with topic for the guesser)
+            // Send topic only to the player who guessed
+            socket.emit('correctGuess', {
                 playerName: player.name,
-                playerId: socket.id,
                 points: points,
                 guessCount: lobby.guesses.length,
                 players: Array.from(lobby.players.values()),
-                word: lobby.currentTopic
+                topic: lobby.currentTopic // Reveal word to the person who guessed
+            });
+            
+            // Send to everyone else without the topic
+            socket.broadcast.to(socket.lobbyId).emit('correctGuess', {
+                playerName: player.name,
+                points: points,
+                guessCount: lobby.guesses.length,
+                players: Array.from(lobby.players.values())
             });
             
             // Check if all players have guessed
@@ -1187,14 +1231,23 @@ io.on('connection', (socket) => {
             }
         } else {
             // Wrong guess - broadcast to all players in chat
-            // Don't censor wrong guesses - players who haven't guessed yet should see attempts
+            // Send different versions depending on whether player has guessed correctly
+            const needsCensoring = containsAnswer(guess, correctAnswer);
+            const censoredGuess = needsCensoring ? censorWord(rawGuess, lobby.currentTopic) : rawGuess;
             
-            // Broadcast wrong guess to all players
-            io.to(socket.lobbyId).emit('guessAttempt', {
-                playerId: socket.id,
-                playerName: player.name,
-                guess: rawGuess
-            });
+            // Send to each player individually with appropriate censoring
+            for (const [playerId, p] of lobby.players) {
+                // Sketcher and players who have guessed see censored version (they know the word anyway)
+                // Players who haven't guessed see raw version (censoring would give hints)
+                const showCensored = playerId === lobby.currentSketcherId || p.hasGuessed;
+                const guessToShow = (needsCensoring && showCensored) ? censoredGuess : rawGuess;
+                
+                io.to(playerId).emit('guessAttempt', {
+                    playerId: socket.id,
+                    playerName: player.name,
+                    guess: guessToShow
+                });
+            }
             
             // Check for close guess (Levenshtein distance 1-2 from correct answer)
             const distance = levenshteinDistance(guess, correctAnswer);
@@ -1240,6 +1293,58 @@ io.on('connection', (socket) => {
             words: lobby.customWords,
             useCustomWordsOnly: lobby.useCustomWordsOnly
         });
+        
+        // Notify all players of custom words change
+        io.to(socket.lobbyId).emit('settingsChanged', {
+            settings: {
+                rounds: lobby.totalRounds,
+                drawTime: lobby.drawTime,
+                maxHints: lobby.maxHints,
+                difficulties: lobby.selectedDifficulties,
+                categories: lobby.selectedCategories,
+                customWordsCount: lobby.customWords.length,
+                useCustomWordsOnly: lobby.useCustomWordsOnly
+            }
+        });
+    });
+    
+    // Update game settings (rounds, draw time, hints)
+    socket.on('updateGameSettings', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return;
+        
+        // Only host can update settings
+        if (!socket.isHost) {
+            socket.emit('error', { message: 'Only the host can update settings' });
+            return;
+        }
+        
+        // Only update settings in lobby state (before game starts)
+        if (lobby.gameState !== 'lobby') return;
+        
+        // Validate and apply settings
+        if (data.rounds && Number.isInteger(data.rounds)) {
+            lobby.totalRounds = Math.min(Math.max(data.rounds, 1), 20);
+        }
+        if (data.drawTime && Number.isInteger(data.drawTime)) {
+            lobby.drawTime = Math.min(Math.max(data.drawTime, 30), 300);
+        }
+        if (data.maxHints !== undefined && Number.isInteger(data.maxHints)) {
+            lobby.maxHints = Math.min(Math.max(data.maxHints, 0), 10);
+        }
+        
+        // Notify all players
+        io.to(socket.lobbyId).emit('settingsChanged', {
+            settings: {
+                rounds: lobby.totalRounds,
+                drawTime: lobby.drawTime,
+                maxHints: lobby.maxHints,
+                difficulties: lobby.selectedDifficulties,
+                categories: lobby.selectedCategories,
+                customWordsCount: lobby.customWords.length,
+                useCustomWordsOnly: lobby.useCustomWordsOnly
+            }
+        });
     });
     
     // Update word pack settings
@@ -1276,10 +1381,17 @@ io.on('connection', (socket) => {
             categories: lobby.selectedCategories
         });
         
-        // Notify all players
+        // Notify all players with full settings
         io.to(socket.lobbyId).emit('settingsChanged', {
-            difficulties: lobby.selectedDifficulties,
-            categories: lobby.selectedCategories
+            settings: {
+                rounds: lobby.totalRounds,
+                drawTime: lobby.drawTime,
+                maxHints: lobby.maxHints,
+                difficulties: lobby.selectedDifficulties,
+                categories: lobby.selectedCategories,
+                customWordsCount: lobby.customWords.length,
+                useCustomWordsOnly: lobby.useCustomWordsOnly
+            }
         });
     });
     
@@ -1360,11 +1472,11 @@ io.on('connection', (socket) => {
         let message = data.message.trim().substring(0, 200);
         if (message.length === 0) return;
         
-        // Anti-spoiler: Censor messages from players who have guessed correctly during active round
-        // Also censor messages from sketcher that might contain the answer
-        if (lobby.gameState === 'drawing' && lobby.currentTopic) {
-            const isSketcherOrGuessed = player.hasGuessed || socket.id === lobby.currentSketcherId;
-            if (isSketcherOrGuessed && containsAnswer(message.toLowerCase(), lobby.currentTopic.toLowerCase())) {
+        // If player has guessed correctly during drawing phase, censor the word
+        // to prevent them from revealing the answer to others
+        if (lobby.gameState === 'drawing' && lobby.currentTopic && 
+            (player.hasGuessed || socket.id === lobby.currentSketcherId)) {
+            if (containsAnswer(message.toLowerCase(), lobby.currentTopic.toLowerCase())) {
                 message = censorWord(message, lobby.currentTopic);
             }
         }
