@@ -112,6 +112,7 @@
                     <div id="gameInfo">
                         <h3>Game Info</h3>
                         <div id="roundInfo" class="round-info"></div>
+                        <div id="packInfo" class="pack-info"></div>
                         <div id="timerDisplay" class="timer-display"></div>
                         <div id="lagIndicator" class="lag-indicator" title="Connection quality">
                             <span class="lag-dot"></span>
@@ -184,7 +185,6 @@
                         <div class="tool-group tool-extras">
                             <button id="gridToggleBtn" class="btn btn-secondary" title="Toggle grid overlay (G)">📐 Grid</button>
                             <button id="clearCanvasBtn" class="btn btn-secondary" title="Clear canvas">🗑️ Clear</button>
-                            <button id="saveDrawingBtn" class="btn btn-secondary" title="Save drawing as PNG">💾 Save</button>
                         </div>
                     </div>
                     
@@ -222,6 +222,7 @@
                 <canvas id="replayCanvas" width="400" height="300"></canvas>
                 <div class="replay-controls">
                     <button id="playReplayBtn" class="btn btn-secondary">▶️ Play Replay</button>
+                    <button id="saveDrawingBtn" class="btn btn-secondary" title="Save drawing as PNG">💾 Save</button>
                     <div class="speed-controls">
                         <span>Speed:</span>
                         <button class="speed-btn" data-speed="0.5">0.5x</button>

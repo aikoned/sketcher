@@ -215,7 +215,7 @@ function getRandomTopics(count = 3, lobby = null) {
         } else {
             wordPool = [...getWordPoolFromPacks(lobby), ...lobby.customWords];
         }
-    } else if (lobby && lobby.selectedPacks && lobby.selectedPacks.length > 0) {
+    } else if (lobby && (lobby.selectedDifficulties || lobby.selectedCategories)) {
         wordPool = getWordPoolFromPacks(lobby);
     } else {
         wordPool = [...defaultTopics];
@@ -803,12 +803,19 @@ io.on('connection', (socket) => {
         
         startRound(lobby);
         
+        // Get sketcher name for display
+        const sketcherPlayer = lobby.players.get(lobby.currentSketcherId);
+        const sketcherName = sketcherPlayer ? sketcherPlayer.name : 'Sketcher';
+        
         io.to(socket.lobbyId).emit('roundStarted', {
             sketcherId: lobby.currentSketcherId,
+            sketcherName: sketcherName,
             gameState: lobby.gameState,
             currentRound: lobby.currentRound,
             totalRounds: lobby.totalRounds,
-            players: Array.from(lobby.players.values())
+            players: Array.from(lobby.players.values()),
+            difficulties: lobby.selectedDifficulties,
+            categories: lobby.selectedCategories
         });
         
         // Send topic choices only to sketcher
@@ -1352,8 +1359,17 @@ io.on('connection', (socket) => {
         if (!data.message || typeof data.message !== 'string') return;
         
         // Sanitize and limit message length
-        const message = data.message.trim().substring(0, 200);
+        let message = data.message.trim().substring(0, 200);
         if (message.length === 0) return;
+        
+        // Anti-spoiler: Censor messages from players who have guessed correctly during active round
+        // Also censor messages from sketcher that might contain the answer
+        if (lobby.gameState === 'drawing' && lobby.currentTopic) {
+            const isSketcherOrGuessed = player.hasGuessed || socket.id === lobby.currentSketcherId;
+            if (isSketcherOrGuessed && containsAnswer(message.toLowerCase(), lobby.currentTopic.toLowerCase())) {
+                message = censorWord(message, lobby.currentTopic);
+            }
+        }
         
         // Create chat message object
         const chatMessage = {

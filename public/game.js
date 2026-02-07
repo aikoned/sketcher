@@ -146,6 +146,7 @@ const emojiReactionsContainer = document.getElementById('emojiReactions');
 const currentSketcherInfo = document.getElementById('currentSketcherInfo');
 const topicInfo = document.getElementById('topicInfo');
 const roundInfo = document.getElementById('roundInfo');
+const packInfo = document.getElementById('packInfo');
 const timerDisplay = document.getElementById('timerDisplay');
 const playersScoresList = document.getElementById('playersScoresList');
 const gameMessages = document.getElementById('gameMessages');
@@ -206,6 +207,9 @@ let myPlayerName = null;
 let currentLobbyId = null;
 let isHost = false;
 let isSketcher = false;
+let currentSketcherName = ''; // Track current sketcher's name
+let currentDifficulties = [];
+let currentCategories = [];
 let isDrawing = false;
 let isErasing = false;
 let isFilling = false;
@@ -951,6 +955,13 @@ function playReplay(replayData) {
                 action.color, action.size * Math.min(scaleX, scaleY),
                 action.opacity || 1
             );
+        } else if (action.type === 'fill') {
+            // Replay fill operation
+            replayFill(
+                Math.floor(action.x * scaleX),
+                Math.floor(action.y * scaleY),
+                action.color
+            );
         } else if (action.type === 'clear') {
             replayCtx.clearRect(0, 0, replayCanvas.width, replayCanvas.height);
         }
@@ -1019,6 +1030,57 @@ function drawReplayShape(shapeType, x1, y1, x2, y2, color, size, opacity = 1) {
             break;
     }
     replayCtx.globalAlpha = 1;
+}
+
+// Replay fill operation on replay canvas
+function replayFill(startX, startY, fillColor) {
+    if (!replayCtx || !replayCanvas) return;
+    
+    const imageData = replayCtx.getImageData(0, 0, replayCanvas.width, replayCanvas.height);
+    const data = imageData.data;
+    const width = replayCanvas.width;
+    const height = replayCanvas.height;
+    
+    const fillRGB = hexToRgb(fillColor);
+    if (!fillRGB) return;
+    
+    const startIdx = (startY * width + startX) * 4;
+    const targetR = data[startIdx];
+    const targetG = data[startIdx + 1];
+    const targetB = data[startIdx + 2];
+    
+    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b) {
+        return;
+    }
+    
+    const stack = [[startX, startY]];
+    const visited = new Set();
+    
+    while (stack.length > 0) {
+        const [x, y] = stack.pop();
+        const key = `${x},${y}`;
+        
+        if (x < 0 || x >= width || y < 0 || y >= height || visited.has(key)) {
+            continue;
+        }
+        
+        const idx = (y * width + x) * 4;
+        
+        if (!colorsMatch(data[idx], data[idx + 1], data[idx + 2], targetR, targetG, targetB)) {
+            continue;
+        }
+        
+        visited.add(key);
+        
+        data[idx] = fillRGB.r;
+        data[idx + 1] = fillRGB.g;
+        data[idx + 2] = fillRGB.b;
+        data[idx + 3] = 255;
+        
+        stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
+    }
+    
+    replayCtx.putImageData(imageData, 0, 0);
 }
 
 // Back to lobby from game end screen
@@ -1242,6 +1304,7 @@ function initPreviewCanvas() {
         previewCanvas.style.width = '100%';
         previewCanvas.style.height = '100%';
         previewCanvas.style.borderRadius = '12px';
+        previewCanvas.style.zIndex = '10'; // Above drawing canvas
         
         // Position the preview canvas over the drawing canvas
         const canvasContainer = drawingCanvas.parentElement;
@@ -2175,6 +2238,11 @@ socket.on('roundStarted', (data) => {
     isSketcher = (data.sketcherId === myPlayerId);
     currentRound = data.currentRound || 1;
     totalRounds = data.totalRounds || 3;
+    currentSketcherName = data.sketcherName || 'Sketcher';
+    
+    // Store pack info
+    if (data.difficulties) currentDifficulties = data.difficulties;
+    if (data.categories) currentCategories = data.categories;
     
     // Store and display players
     if (data.players) {
@@ -2183,7 +2251,18 @@ socket.on('roundStarted', (data) => {
     }
     
     roundInfo.textContent = `Round ${currentRound} of ${totalRounds}`;
+    
+    // Display pack info
+    if (packInfo) {
+        const diffText = currentDifficulties.map(d => d.charAt(0).toUpperCase() + d.slice(1)).join(', ');
+        const catText = currentCategories.map(c => c.charAt(0).toUpperCase() + c.slice(1)).join(', ');
+        packInfo.innerHTML = `<small>📦 ${diffText} | ${catText}</small>`;
+    }
+    
     stopTimer();
+    
+    // Clear canvas for new round (fixes old drawing being visible)
+    ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
     
     // Reset drawing tools for new round
     setTool('pen');
@@ -2200,7 +2279,7 @@ socket.on('roundStarted', (data) => {
         canGuess = true;
         hasGuessedCorrectly = false;
         if (unifiedInput) unifiedInput.placeholder = 'Type your guess or message...';
-        currentSketcherInfo.textContent = 'Waiting for sketcher to choose a topic...';
+        currentSketcherInfo.textContent = `Waiting for ${currentSketcherName} to choose a topic...`;
         topicInfo.textContent = '';
         // Clear chat messages for new round
         if (chatMessages) chatMessages.innerHTML = '';
@@ -2250,7 +2329,7 @@ socket.on('topicChoices', (data) => {
 
 socket.on('topicSelected', (data) => {
     if (!isSketcher) {
-        currentSketcherInfo.textContent = 'Sketcher is drawing...';
+        currentSketcherInfo.textContent = `${currentSketcherName} is drawing...`;
         // Show word hint with underscores preserving spaces (e.g., "___ _____" for "Ice Cream")
         topicInfo.innerHTML = `<span class="word-hint">${data.wordHint}</span>`;
         ctx.clearRect(0, 0, drawingCanvas.width, drawingCanvas.height);
@@ -2375,8 +2454,10 @@ function performFillFromRemote(startX, startY, fillColor) {
     const targetR = data[startIdx];
     const targetG = data[startIdx + 1];
     const targetB = data[startIdx + 2];
+    const targetA = data[startIdx + 3];
     
-    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b) {
+    // Don't fill if target is same as fill color with full alpha
+    if (targetR === fillRGB.r && targetG === fillRGB.g && targetB === fillRGB.b && targetA === 255) {
         return;
     }
     
@@ -2393,7 +2474,8 @@ function performFillFromRemote(startX, startY, fillColor) {
         
         const idx = (y * width + x) * 4;
         
-        if (!colorsMatch(data[idx], data[idx + 1], data[idx + 2], targetR, targetG, targetB)) {
+        // Use alpha-aware color matching for consistent fill behavior
+        if (!colorsMatchWithAlpha(data[idx], data[idx + 1], data[idx + 2], data[idx + 3], targetR, targetG, targetB, targetA)) {
             continue;
         }
         
