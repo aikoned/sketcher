@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const express = require('express');
 const http = require('http');
 const socketIo = require('socket.io');
@@ -32,54 +33,10 @@ const RECONNECTION_GRACE_PERIOD_MS = 30000;
 // Anti-spoiler: Minimum word length to consider for censoring (shorter words are too common)
 const MIN_WORD_LENGTH_FOR_CENSORING = 3;
 
-// Fault tolerance: Round state snapshot for rollback capability
-function createRoundStateSnapshot(lobby) {
-    return {
-        gameState: lobby.gameState,
-        currentSketcherId: lobby.currentSketcherId,
-        currentTopic: lobby.currentTopic,
-        topicChoices: [...lobby.topicChoices],
-        drawingData: [...lobby.drawingData],
-        guesses: [...lobby.guesses],
-        roundStartTime: lobby.roundStartTime,
-        currentRound: lobby.currentRound,
-        revealedIndices: [...lobby.revealedIndices],
-        currentHint: lobby.currentHint,
-        playerScores: new Map(Array.from(lobby.players.entries()).map(([id, p]) => [id, p.score])),
-        playerGuessStatus: new Map(Array.from(lobby.players.entries()).map(([id, p]) => [id, p.hasGuessed]))
-    };
-}
-
-// Fault tolerance: Restore round state from snapshot
-function restoreRoundState(lobby, snapshot) {
-    lobby.gameState = snapshot.gameState;
-    lobby.currentSketcherId = snapshot.currentSketcherId;
-    lobby.currentTopic = snapshot.currentTopic;
-    lobby.topicChoices = [...snapshot.topicChoices];
-    lobby.drawingData = [...snapshot.drawingData];
-    lobby.guesses = [...snapshot.guesses];
-    lobby.roundStartTime = snapshot.roundStartTime;
-    lobby.currentRound = snapshot.currentRound;
-    lobby.revealedIndices = [...snapshot.revealedIndices];
-    lobby.currentHint = snapshot.currentHint;
-    
-    // Restore scores
-    for (const [id, score] of snapshot.playerScores) {
-        const player = lobby.players.get(id);
-        if (player) {
-            player.score = score;
-            lobby.scores.set(id, score);
-        }
-    }
-    
-    // Restore guess status
-    for (const [id, hasGuessed] of snapshot.playerGuessStatus) {
-        const player = lobby.players.get(id);
-        if (player) {
-            player.hasGuessed = hasGuessed;
-        }
-    }
-}
+const MAX_NAME_LENGTH = 20;
+const MAX_DRAWING_ACTIONS = 50000; // Enough for a 300s round drawn non-stop
+const MAX_COORDINATE = 5000; // Strokes may run off the 800x600 canvas; clients clip them
+const SHAPE_TYPES = ['rectangle', 'circle', 'line', 'triangle', 'arrow', 'star'];
 
 // Word packs system with difficulty and categories
 const wordPacks = {
@@ -133,76 +90,43 @@ function levenshteinDistance(str1, str2) {
     return dp[m][n];
 }
 
-// Check if guess is too close to answer (anti-cheese)
+// Normalize a guess or answer for comparison: case, spacing and punctuation never matter
+function normalizeAnswer(text) {
+    const lower = text.toLowerCase().trim();
+    return lower.replace(/[\s\p{P}]+/gu, '') || lower;
+}
+
+// Check if guess is too close to answer without being right (anti-cheese)
 function isGuessTooClose(guess, answer) {
-    const normalizedGuess = guess.toLowerCase().replace(/\s+/g, '');
-    const normalizedAnswer = answer.toLowerCase().replace(/\s+/g, '');
-    
-    // Check for substring matches (e.g., "c a t" for "cat")
-    if (normalizedGuess === normalizedAnswer) {
-        return false; // Exact match is valid
-    }
-    
-    // Check if removing spaces from guess would match answer
-    const guessNoSpaces = guess.replace(/\s+/g, '').toLowerCase();
-    if (guessNoSpaces === normalizedAnswer && guess !== answer.toLowerCase()) {
-        return true; // Cheesy spacing attempt
-    }
-    
-    // Check Levenshtein distance - if too close but not exact, block it
-    const distance = levenshteinDistance(normalizedGuess, normalizedAnswer);
+    const normalizedGuess = normalizeAnswer(guess);
+    const normalizedAnswer = normalizeAnswer(answer);
     const threshold = Math.max(1, Math.floor(normalizedAnswer.length * 0.2)); // 20% of word length
-    
-    if (distance > 0 && distance <= threshold && distance < normalizedAnswer.length) {
-        return true; // Too close to be a legitimate guess
-    }
-    
-    return false;
+    const distance = levenshteinDistance(normalizedGuess, normalizedAnswer);
+    return distance > 0 && distance <= threshold && distance < normalizedAnswer.length;
 }
 
-// Check if guess contains the answer (for spoiler detection)
+// Check if a wrong guess spells out the whole answer, e.g. "is it a cat"
 function containsAnswer(guess, answer) {
-    // Normalize both for comparison
-    const normalizedGuess = guess.toLowerCase().replace(/\s+/g, '');
-    const normalizedAnswer = answer.toLowerCase().replace(/\s+/g, '');
-    
-    // Check if the guess contains the answer as a substring
-    if (normalizedGuess.includes(normalizedAnswer)) {
-        return true;
-    }
-    
-    // Check individual words in multi-word answers
-    const answerWords = answer.toLowerCase().split(/\s+/);
-    for (const word of answerWords) {
-        if (word.length >= MIN_WORD_LENGTH_FOR_CENSORING && normalizedGuess.includes(word)) {
-            return true;
-        }
-    }
-    
-    return false;
+    const spaced = text => ` ${text.toLowerCase().replace(/[\s\p{P}]+/gu, ' ').trim()} `;
+    return spaced(guess).includes(spaced(answer));
 }
 
-// Censor a word by replacing letters with #
-function censorWord(guess, answer) {
-    const answerLower = answer.toLowerCase();
-    const answerWords = answerLower.split(/\s+/);
-    let result = guess;
+// Mask the answer in chat sent by someone who already knows it. Whole tokens are masked so
+// the surrounding letters don't give the word away.
+function maskAnswer(message, answer) {
+    const normalizedAnswer = normalizeAnswer(answer);
+    const answerWords = answer.toLowerCase().split(/\s+/).filter(w => w.length >= MIN_WORD_LENGTH_FOR_CENSORING);
+    const masked = message.replace(/\S+/g, token => {
+        const lower = token.toLowerCase();
+        const leaks = normalizeAnswer(token) === normalizedAnswer || answerWords.some(w => lower.includes(w));
+        return leaks ? '#'.repeat(token.length) : token;
+    });
     
-    // Replace matching words with # characters
-    for (const word of answerWords) {
-        if (word.length >= MIN_WORD_LENGTH_FOR_CENSORING) {
-            // Create regex that matches the word case-insensitively
-            const regex = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-            result = result.replace(regex, '#'.repeat(word.length));
-        }
+    // Spelled out across tokens ("c a t", "c.a.t"): mask everything
+    if (normalizedAnswer.length >= MIN_WORD_LENGTH_FOR_CENSORING && normalizeAnswer(masked).includes(normalizedAnswer)) {
+        return masked.replace(/\S/g, '#');
     }
-    
-    // If the entire answer (without spaces) appears, censor it too
-    const answerNoSpaces = answerLower.replace(/\s+/g, '');
-    const regexNoSpaces = new RegExp(answerNoSpaces.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
-    result = result.replace(regexNoSpaces, '#'.repeat(answerNoSpaces.length));
-    
-    return result;
+    return masked;
 }
 
 function getRandomTopics(count = 3, lobby = null) {
@@ -254,19 +178,21 @@ function getWordPoolFromPacks(lobby) {
     return [...new Set(wordPool)];
 }
 
-function createLobby(lobbyId, creatorId, creatorName) {
+function createLobby(lobbyId, hostId) {
     const lobby = {
         id: lobbyId,
-        hostId: creatorId,
+        hostId: hostId,
+        returningHostId: null, // Host who dropped and gets the role back if they reconnect in time
         players: new Map(),
         gameState: 'waiting', // waiting, choosing, drawing, finished
+        gameActive: false, // True from the first round until the game ends or returns to the lobby
         currentSketcherId: null,
         currentTopic: null,
         topicChoices: [],
         drawingData: [],
         guesses: [],
-        scores: new Map(),
         roundStartTime: null,
+        lastRoundEnd: null, // Last roundEnded payload, for players who rejoin between rounds
         // Game settings
         totalRounds: 3,
         currentRound: 0,
@@ -277,7 +203,6 @@ function createLobby(lobbyId, creatorId, creatorName) {
         revealedIndices: [], // Indices of revealed letters
         maxHints: 3, // Maximum hints per round (0 = no hints)
         sketcherOrder: [],
-        shouldResetScores: false,
         customWords: [], // Custom words added by host
         useCustomWordsOnly: false, // Whether to use only custom words
         // Word pack settings
@@ -286,96 +211,129 @@ function createLobby(lobbyId, creatorId, creatorName) {
         // Rate limiting for guesses (player id -> last guess timestamp)
         lastGuessTime: new Map(),
         guessRateLimitMs: 400, // 400ms between guesses
-        // Chat messages
-        chatMessages: [],
-        // Fault tolerance: Round state snapshot for rollback
-        roundStateSnapshot: null,
         // Fault tolerance: Track disconnection timeouts
         disconnectionTimeouts: new Map()
     };
-    
-    lobby.players.set(creatorId, {
-        id: creatorId,
-        name: creatorName,
-        score: 0,
-        hasGuessed: false
-    });
-    lobby.scores.set(creatorId, 0);
     
     lobbies.set(lobbyId, lobby);
     return lobby;
 }
 
+// "Bob" joining a lobby that already has a Bob becomes "Bob 2"
+function uniquePlayerName(lobby, name) {
+    const taken = new Set(Array.from(lobby.players.values()).map(p => p.name.toLowerCase()));
+    let candidate = name;
+    for (let n = 2; taken.has(candidate.toLowerCase()); n++) {
+        const suffix = ` ${n}`;
+        candidate = name.substring(0, MAX_NAME_LENGTH - suffix.length).trimEnd() + suffix;
+    }
+    return candidate;
+}
+
+function addPlayer(lobby, socket, name) {
+    const player = {
+        id: socket.id,
+        rejoinToken: crypto.randomUUID(), // Secret: proves identity on rejoin, never broadcast
+        name: uniquePlayerName(lobby, name),
+        score: 0,
+        hasGuessed: false,
+        disconnected: false
+    };
+    lobby.players.set(socket.id, player);
+    socket.join(lobby.id);
+    socket.lobbyId = lobby.id;
+    return player;
+}
+
+// Player list that is safe to send to clients
+function publicPlayers(lobby) {
+    return Array.from(lobby.players.values()).map(({ id, name, score, hasGuessed, disconnected }) => ({
+        id, name, score, hasGuessed, disconnected
+    }));
+}
+
+function connectedPlayers(lobby) {
+    return Array.from(lobby.players.values()).filter(p => !p.disconnected);
+}
+
+function lobbySettings(lobby) {
+    return {
+        rounds: lobby.totalRounds,
+        drawTime: lobby.drawTime,
+        maxHints: lobby.maxHints,
+        difficulties: lobby.selectedDifficulties,
+        categories: lobby.selectedCategories,
+        customWordsCount: lobby.customWords.length,
+        useCustomWordsOnly: lobby.useCustomWordsOnly
+    };
+}
+
+function applyGameSettings(lobby, data) {
+    if (Number.isInteger(data.rounds)) {
+        lobby.totalRounds = Math.min(Math.max(data.rounds, 1), 20);
+    }
+    if (Number.isInteger(data.drawTime)) {
+        lobby.drawTime = Math.min(Math.max(data.drawTime, 30), 300);
+    }
+    if (Number.isInteger(data.maxHints)) {
+        lobby.maxHints = Math.min(Math.max(data.maxHints, 0), 10);
+    }
+}
+
+function isRoundActive(lobby) {
+    return lobby.gameState === 'choosing' || lobby.gameState === 'drawing';
+}
+
+function clearRoundTimers(lobby) {
+    clearTimeout(lobby.roundTimer);
+    clearInterval(lobby.hintTimer);
+    lobby.roundTimer = null;
+    lobby.hintTimer = null;
+}
+
 function selectNextSketcher(lobby) {
-    // If no sketcher order established or we need to refresh
-    if (lobby.sketcherOrder.length === 0) {
-        lobby.sketcherOrder = Array.from(lobby.players.keys());
-        // Fisher-Yates shuffle
-        for (let i = lobby.sketcherOrder.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [lobby.sketcherOrder[i], lobby.sketcherOrder[j]] = [lobby.sketcherOrder[j], lobby.sketcherOrder[i]];
-        }
+    while (lobby.sketcherOrder.length > 0) {
+        const next = lobby.players.get(lobby.sketcherOrder.shift());
+        if (next && !next.disconnected) return next.id;
     }
     
-    // Get next sketcher
-    const nextSketcher = lobby.sketcherOrder.shift();
-    
-    // If the player left, try next one
-    if (!lobby.players.has(nextSketcher)) {
-        if (lobby.sketcherOrder.length > 0) {
-            return selectNextSketcher(lobby);
-        }
-        // Fallback to any player
-        return Array.from(lobby.players.keys())[0];
+    // Everyone has had a turn: start a new shuffled rotation (Fisher-Yates)
+    const order = connectedPlayers(lobby).map(p => p.id);
+    for (let i = order.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [order[i], order[j]] = [order[j], order[i]];
     }
-    
-    return nextSketcher;
+    // Nobody draws twice in a row across rotations
+    if (order.length > 1 && order[0] === lobby.currentSketcherId) {
+        order.push(order.shift());
+    }
+    lobby.sketcherOrder = order;
+    return order.shift();
 }
 
 function startRound(lobby) {
-    // Reset scores if starting a new game
-    if (lobby.shouldResetScores) {
-        lobby.players.forEach(player => {
-            player.score = 0;
-        });
-        lobby.shouldResetScores = false;
-    }
+    clearRoundTimers(lobby);
     
+    lobby.gameActive = true;
     lobby.currentRound++;
     lobby.gameState = 'choosing';
     lobby.currentSketcherId = selectNextSketcher(lobby);
+    lobby.currentTopic = null;
     lobby.topicChoices = getRandomTopics(3, lobby);
     lobby.drawingData = [];
     lobby.guesses = [];
-    lobby.roundStartTime = Date.now();
+    lobby.lastRoundEnd = null;
     lobby.revealedIndices = [];
     lobby.currentHint = '';
-    
-    // Clear any existing timers
-    if (lobby.roundTimer) {
-        clearTimeout(lobby.roundTimer);
-        lobby.roundTimer = null;
-    }
-    if (lobby.hintTimer) {
-        clearInterval(lobby.hintTimer);
-        lobby.hintTimer = null;
-    }
-    
-    // Clear rate limit data
     lobby.lastGuessTime.clear();
-    
-    // Reset hasGuessed for all players
     lobby.players.forEach(player => {
         player.hasGuessed = false;
     });
-    
-    // Fault tolerance: Save round state snapshot for potential rollback
-    lobby.roundStateSnapshot = createRoundStateSnapshot(lobby);
 }
 
 // Generate hint string with revealed letters
 function generateHint(topic, revealedIndices) {
-    return topic.split('').map((char, idx) => {
+    return Array.from(topic).map((char, idx) => {
         if (char === ' ') return ' ';
         if (revealedIndices.includes(idx)) return char;
         return '_';
@@ -384,114 +342,58 @@ function generateHint(topic, revealedIndices) {
 
 // Reveal a random unrevealed letter
 function revealRandomLetter(lobby) {
-    if (!lobby.currentTopic) return;
-    
-    const topic = lobby.currentTopic;
     const unrevealedIndices = [];
-    
-    for (let i = 0; i < topic.length; i++) {
-        if (topic[i] !== ' ' && !lobby.revealedIndices.includes(i)) {
+    Array.from(lobby.currentTopic).forEach((char, i) => {
+        if (char !== ' ' && !lobby.revealedIndices.includes(i)) {
             unrevealedIndices.push(i);
         }
-    }
+    });
     
-    if (unrevealedIndices.length === 0) return;
+    // Never reveal the last hidden letter: that would hand out the whole word
+    if (unrevealedIndices.length <= 1) return;
     
-    // Pick a random unrevealed index
     const randomIdx = unrevealedIndices[Math.floor(Math.random() * unrevealedIndices.length)];
     lobby.revealedIndices.push(randomIdx);
-    lobby.currentHint = generateHint(topic, lobby.revealedIndices);
+    lobby.currentHint = generateHint(lobby.currentTopic, lobby.revealedIndices);
     
-    // Emit hint update to all players except sketcher
     io.to(lobby.id).emit('hintUpdate', {
         wordHint: lobby.currentHint
     });
 }
 
+// Seconds left in the drawing phase (fractional)
+function drawTimeRemaining(lobby) {
+    if (lobby.gameState !== 'drawing') return lobby.drawTime;
+    return Math.max(0, lobby.drawTime - (Date.now() - lobby.roundStartTime) / 1000);
+}
+
 // Start hint timer - reveals letters progressively during drawing time
 // Performance: Also sends authoritative timer ticks to clients
-function startHintTimer(lobby, totalTime) {
-    // If maxHints is 0, only run timer for authoritative ticks
-    if (lobby.maxHints === 0) {
-        const startTime = Date.now();
-        let lastTickTime = 0;
-        
-        lobby.hintTimer = setInterval(() => {
-            const elapsed = (Date.now() - startTime) / 1000;
-            const remaining = Math.max(0, totalTime - elapsed);
-            
-            const now = Date.now();
-            if (now - lastTickTime >= TIMER_TICK_INTERVAL) {
-                lastTickTime = now;
-                io.to(lobby.id).emit('timerTick', {
-                    timeRemaining: Math.floor(remaining)
-                });
-            }
-            
-            if (remaining <= 0) {
-                clearInterval(lobby.hintTimer);
-                lobby.hintTimer = null;
-            }
-        }, 1000);
-        return;
-    }
+function startHintTimer(lobby) {
+    const totalTime = lobby.drawTime;
+    const hintTimes = []; // Elapsed seconds at which to reveal a letter, latest first
+    if (lobby.maxHints >= 1) hintTimes.push(totalTime * 0.67);
+    if (lobby.maxHints >= 2 && totalTime >= 45) hintTimes.push(totalTime * 0.5);
+    if (lobby.maxHints >= 3 && totalTime >= 60) hintTimes.push(totalTime * 0.33);
     
-    const hintIntervals = [];
-    
-    // Calculate hint reveal times based on draw time and maxHints
-    // Distribute hints evenly across the round time
-    const numHints = Math.min(lobby.maxHints, 3); // Cap at 3 intervals for timing
-    
-    if (numHints >= 1 && totalTime >= 30) {
-        hintIntervals.push(Math.floor(totalTime * 0.67)); // ~67% elapsed
-    }
-    if (numHints >= 2 && totalTime >= 45) {
-        hintIntervals.push(Math.floor(totalTime * 0.5)); // ~50% elapsed
-    }
-    if (numHints >= 3 && totalTime >= 60) {
-        hintIntervals.push(Math.floor(totalTime * 0.33)); // ~33% elapsed
-    }
-    
-    const startTime = Date.now();
-    lobby.hintRevealed = []; // Initialize here to avoid repeated checks
-    
-    // Performance: Track tick count for authoritative timer
-    let lastTickTime = 0;
-    
+    let lastTickTime = Date.now();
     lobby.hintTimer = setInterval(() => {
-        const elapsed = (Date.now() - startTime) / 1000;
-        const remaining = Math.max(0, totalTime - elapsed);
+        const remaining = drawTimeRemaining(lobby);
         
-        // Performance: Send authoritative timer tick to clients periodically
         const now = Date.now();
         if (now - lastTickTime >= TIMER_TICK_INTERVAL) {
             lastTickTime = now;
-            io.to(lobby.id).emit('timerTick', {
-                timeRemaining: Math.floor(remaining)
-            });
+            io.to(lobby.id).emit('timerTick', { timeRemaining: remaining });
         }
         
-        // Check if we should reveal a hint
-        for (let i = 0; i < hintIntervals.length; i++) {
-            const interval = hintIntervals[i];
-            // If we just passed the interval threshold (within 1 second)
-            if (remaining <= (totalTime - interval) && remaining > (totalTime - interval - 1)) {
-                if (!lobby.hintRevealed.includes(i)) {
-                    lobby.hintRevealed.push(i);
-                    revealRandomLetter(lobby);
-                }
-            }
-        }
-        
-        // Clear interval if round is over
-        if (remaining <= 0) {
-            clearInterval(lobby.hintTimer);
-            lobby.hintTimer = null;
+        while (hintTimes.length > 0 && totalTime - remaining >= hintTimes[hintTimes.length - 1]) {
+            hintTimes.pop();
+            revealRandomLetter(lobby);
         }
     }, 1000);
 }
 
-function calculatePoints(position, totalPlayers, timeTaken) {
+function calculatePoints(position, timeTaken) {
     // Guessers: first place gets more points
     const basePoints = Math.max(100 - (position * 20), 10);
     
@@ -502,353 +404,325 @@ function calculatePoints(position, totalPlayers, timeTaken) {
 }
 
 function endRound(lobby, forceEnd = false) {
-    // Clear the round timer
-    if (lobby.roundTimer) {
-        clearTimeout(lobby.roundTimer);
-        lobby.roundTimer = null;
-    }
-    
-    // Clear hint timer
-    if (lobby.hintTimer) {
-        clearInterval(lobby.hintTimer);
-        lobby.hintTimer = null;
-    }
-    
-    // Store drawing data for replay before clearing
-    const replayData = [...lobby.drawingData];
+    if (!isRoundActive(lobby)) return;
+    clearRoundTimers(lobby);
     
     // Award points to sketcher based on how many people guessed
     const sketcher = lobby.players.get(lobby.currentSketcherId);
     if (sketcher) {
-        const sketcherPoints = lobby.guesses.length * 25;
-        sketcher.score += sketcherPoints;
-        lobby.scores.set(lobby.currentSketcherId, sketcher.score);
+        sketcher.score += lobby.guesses.length * 25;
     }
     
     lobby.gameState = 'finished';
-    
-    // Check if game should end (all rounds completed)
-    const gameEnded = lobby.currentRound >= lobby.totalRounds || forceEnd;
-    
-    io.to(lobby.id).emit('roundEnded', {
+    lobby.lastRoundEnd = {
         topic: lobby.currentTopic,
-        scores: Array.from(lobby.players.values()).map(p => ({
-            name: p.name,
-            score: p.score
-        })).sort((a, b) => b.score - a.score),
         guesses: lobby.guesses,
         currentRound: lobby.currentRound,
         totalRounds: lobby.totalRounds,
-        gameEnded: gameEnded,
-        replayData: replayData // Include drawing data for replay
-    });
-    
-    // Mark that next startGame should reset scores
-    if (gameEnded) {
-        lobby.currentRound = 0;
-        lobby.sketcherOrder = [];
-        lobby.shouldResetScores = true;
-    }
-    
-    // Clear the round state snapshot after round ends
-    lobby.roundStateSnapshot = null;
+        replayData: lobby.drawingData
+    };
+    publishRoundEnd(lobby, forceEnd || lobby.currentRound >= lobby.totalRounds);
 }
 
-// Fault tolerance: Gracefully skip round when drawer disconnects during choosing
-function skipRoundGracefully(lobby, reason = 'Drawer left during choosing phase') {
-    // Clear any existing timers
-    if (lobby.roundTimer) {
-        clearTimeout(lobby.roundTimer);
-        lobby.roundTimer = null;
+function publishRoundEnd(lobby, gameEnded) {
+    lobby.gameActive = !gameEnded;
+    lobby.lastRoundEnd.gameEnded = gameEnded;
+    lobby.lastRoundEnd.scores = Array.from(lobby.players.values())
+        .map(p => ({ id: p.id, name: p.name, score: p.score }))
+        .sort((a, b) => b.score - a.score);
+    io.to(lobby.id).emit('roundEnded', lobby.lastRoundEnd);
+}
+
+// End the whole game now, whether a round is running or we are between rounds
+function endGame(lobby) {
+    if (isRoundActive(lobby)) {
+        endRound(lobby, true);
+        return;
     }
-    if (lobby.hintTimer) {
-        clearInterval(lobby.hintTimer);
-        lobby.hintTimer = null;
+    if (!lobby.gameActive) return;
+    lobby.lastRoundEnd = lobby.lastRoundEnd || {
+        topic: null,
+        guesses: [],
+        currentRound: lobby.currentRound,
+        totalRounds: lobby.totalRounds,
+        replayData: []
+    };
+    publishRoundEnd(lobby, true);
+}
+
+// End the round early once every connected guesser has the word
+function endRoundIfAllGuessed(lobby) {
+    if (lobby.gameState !== 'drawing') return;
+    const guessers = connectedPlayers(lobby).filter(p => p.id !== lobby.currentSketcherId);
+    if (guessers.length > 0 && guessers.every(p => p.hasGuessed)) {
+        endRound(lobby);
     }
+}
+
+// Fault tolerance: Nothing was drawn, so the skipped round does not count
+function skipRound(lobby, reason) {
+    clearRoundTimers(lobby);
+    lobby.gameState = 'finished';
     
-    // Notify all players about round skip
     io.to(lobby.id).emit('roundSkipped', {
         reason: reason,
         currentRound: lobby.currentRound,
         totalRounds: lobby.totalRounds
     });
-    
-    // Set state to finished so host can start next round
-    lobby.gameState = 'finished';
-    lobby.currentTopic = null;
-    lobby.drawingData = [];
-    lobby.guesses = [];
-    
-    // Clear the round state snapshot
-    lobby.roundStateSnapshot = null;
+    lobby.currentRound--;
 }
 
-// Fault tolerance: Transfer host to another player during active game
-// Uses first connected player in insertion order (join order) for deterministic selection
-function transferHostMidGame(lobby, oldHostId) {
-    // Find a connected (non-disconnected) player to be new host
-    // Map maintains insertion order, so first match is the earliest joined player
-    let newHostId = null;
-    for (const [id, player] of lobby.players) {
-        if (id !== oldHostId && !player.disconnected) {
-            newHostId = id;
-            break;
-        }
+function setHost(lobby, player) {
+    lobby.hostId = player.id;
+    io.to(player.id).emit('becameHost');
+    io.to(lobby.id).emit('hostChanged', {
+        newHostId: player.id,
+        newHostName: player.name
+    });
+}
+
+// Hand the host role to the earliest-joined connected player, if there is one
+function transferHost(lobby) {
+    const newHost = connectedPlayers(lobby).find(p => p.id !== lobby.hostId);
+    if (newHost) setHost(lobby, newHost);
+}
+
+// Keep the game moving after a player disconnected or was removed
+function settleAfterDeparture(lobby, player) {
+    if (lobby.players.size < 2) {
+        endGame(lobby);
+    } else if (lobby.currentSketcherId === player.id && lobby.gameState === 'choosing') {
+        skipRound(lobby, `${player.name} left before choosing a word`);
+    } else if (lobby.currentSketcherId === player.id) {
+        endRound(lobby);
+    } else {
+        endRoundIfAllGuessed(lobby);
+    }
+}
+
+// Remove a player for good (left, kicked, or did not reconnect in time)
+function removePlayer(lobby, playerId, event = 'playerLeft') {
+    const player = lobby.players.get(playerId);
+    if (!player) return;
+    
+    clearTimeout(lobby.disconnectionTimeouts.get(playerId));
+    lobby.disconnectionTimeouts.delete(playerId);
+    lobby.players.delete(playerId);
+    lobby.lastGuessTime.delete(playerId);
+    if (lobby.returningHostId === playerId) lobby.returningHostId = null;
+    
+    const playerSocket = io.sockets.sockets.get(playerId);
+    if (playerSocket) {
+        playerSocket.leave(lobby.id);
+        playerSocket.lobbyId = null;
     }
     
-    if (!newHostId) {
-        // No connected players left, lobby will be cleaned up
+    if (lobby.players.size === 0) {
+        clearRoundTimers(lobby);
+        lobbies.delete(lobby.id);
+        return;
+    }
+    
+    if (lobby.hostId === playerId) {
+        transferHost(lobby);
+    }
+    io.to(lobby.id).emit(event, {
+        playerName: player.name,
+        players: publicPlayers(lobby)
+    });
+    settleAfterDeparture(lobby, player);
+}
+
+// Fault tolerance: Give a dropped player time to reconnect before removing them
+function handlePlayerDisconnection(lobby, player) {
+    player.disconnected = true;
+    
+    const wasHost = lobby.hostId === player.id;
+    if (wasHost) {
+        lobby.returningHostId = lobby.returningHostId || player.id;
+        transferHost(lobby);
+    }
+    
+    io.to(lobby.id).emit('playerDisconnected', {
+        playerId: player.id,
+        playerName: player.name,
+        players: publicPlayers(lobby),
+        wasHost: wasHost,
+        wasSketcher: isRoundActive(lobby) && lobby.currentSketcherId === player.id
+    });
+    
+    lobby.disconnectionTimeouts.set(player.id, setTimeout(() => {
+        removePlayer(lobby, player.id);
+    }, RECONNECTION_GRACE_PERIOD_MS));
+    
+    settleAfterDeparture(lobby, player);
+}
+
+// Return a clean copy of a line, shape or fill, or null if it is malformed
+function sanitizeDrawAction(data) {
+    if (!data || typeof data !== 'object') return null;
+    if (typeof data.color !== 'string' || !/^#[0-9A-Fa-f]{6}$/.test(data.color)) return null;
+    
+    const action = { type: data.type, color: data.color };
+    // Segments of one stroke share a strokeId, so undo removes the whole stroke everywhere
+    if (Number.isSafeInteger(data.strokeId)) action.strokeId = data.strokeId;
+    
+    if (data.type === 'fill') {
+        if (!Number.isFinite(data.x) || !Number.isFinite(data.y)) return null;
+        if (data.x < 0 || data.x >= 800 || data.y < 0 || data.y >= 600) return null;
+        action.x = data.x;
+        action.y = data.y;
+        return action;
+    }
+    
+    if (data.type === 'shape') {
+        if (!SHAPE_TYPES.includes(data.shapeType)) return null;
+        action.shapeType = data.shapeType;
+    } else if (data.type !== 'line') {
         return null;
     }
     
-    lobby.hostId = newHostId;
-    
-    // Get the socket for the new host and update their flags
-    const newHostSocket = io.sockets.sockets.get(newHostId);
-    if (newHostSocket) {
-        newHostSocket.isHost = true;
-        
-        // Notify the new host
-        io.to(newHostId).emit('becameHost', {
-            reason: 'Previous host disconnected'
-        });
+    for (const key of ['x1', 'y1', 'x2', 'y2']) {
+        if (!Number.isFinite(data[key]) || Math.abs(data[key]) > MAX_COORDINATE) return null;
+        action[key] = data[key];
     }
+    if (!Number.isFinite(data.size) || data.size < 1 || data.size > 50) return null;
+    action.size = data.size;
     
-    // Notify all players about the host change
-    const newHostPlayer = lobby.players.get(newHostId);
-    io.to(lobby.id).emit('hostChanged', {
-        newHostId: newHostId,
-        newHostName: newHostPlayer ? newHostPlayer.name : 'Player'
-    });
-    
-    return newHostId;
+    const opacity = data.opacity === undefined ? 1 : data.opacity;
+    if (!Number.isFinite(opacity) || opacity <= 0 || opacity > 1) return null;
+    action.opacity = opacity;
+    return action;
 }
 
-// Fault tolerance: Handle player disconnection with proper cleanup
-function handlePlayerDisconnection(lobby, socket, lobbyId) {
-    const player = lobby.players.get(socket.id);
-    if (!player) return;
-    
-    // Mark player as disconnected
-    player.disconnected = true;
-    player.disconnectedAt = Date.now();
-    
-    const wasHost = lobby.hostId === socket.id;
-    const wasSketcher = lobby.currentSketcherId === socket.id;
-    
-    // Emit immediate feedback
-    io.to(lobbyId).emit('playerDisconnected', {
-        playerId: socket.id,
-        playerName: socket.playerName,
-        players: Array.from(lobby.players.values()),
-        wasHost: wasHost,
-        wasSketcher: wasSketcher
-    });
-    
-    // Handle host disconnection mid-game
-    if (wasHost) {
-        const newHostId = transferHostMidGame(lobby, socket.id);
-        if (!newHostId) {
-            // No one left, lobby will be cleaned up by timeout
-            return;
-        }
-    }
-    
-    // Handle sketcher disconnection during active round
-    if (wasSketcher && (lobby.gameState === 'choosing' || lobby.gameState === 'drawing')) {
-        if (lobby.gameState === 'choosing') {
-            // Sketcher left during choosing - gracefully skip round
-            skipRoundGracefully(lobby, `${socket.playerName} (drawer) disconnected before choosing a word`);
-        } else {
-            // Sketcher left during drawing - end round early
-            endRound(lobby);
-        }
-    }
-    
-    // Set timeout for full removal if player doesn't reconnect
-    const timeoutId = setTimeout(() => {
-        handlePlayerRemovalAfterTimeout(lobbyId, socket.id, socket.playerName);
-    }, RECONNECTION_GRACE_PERIOD_MS);
-    
-    // Store timeout ID for potential cancellation on reconnect
-    lobby.disconnectionTimeouts.set(socket.id, timeoutId);
-}
-
-// Fault tolerance: Remove player after timeout expires
-function handlePlayerRemovalAfterTimeout(lobbyId, playerId, playerName) {
-    const currentLobby = lobbies.get(lobbyId);
-    if (!currentLobby) return;
-    
-    const currentPlayer = currentLobby.players.get(playerId);
-    if (!currentPlayer || !currentPlayer.disconnected) return;
-    
-    // Remove disconnection timeout tracking
-    currentLobby.disconnectionTimeouts.delete(playerId);
-    
-    // Remove player
-    currentLobby.players.delete(playerId);
-    currentLobby.scores.delete(playerId);
-    
-    if (currentLobby.players.size === 0) {
-        // Clean up empty lobby
-        if (currentLobby.roundTimer) {
-            clearTimeout(currentLobby.roundTimer);
-        }
-        if (currentLobby.hintTimer) {
-            clearInterval(currentLobby.hintTimer);
-        }
-        lobbies.delete(lobbyId);
-    } else {
-        io.to(lobbyId).emit('playerLeft', {
-            players: Array.from(currentLobby.players.values())
-        });
+function undoLastAction(drawingData) {
+    const last = drawingData.pop();
+    if (!last || last.strokeId === undefined) return;
+    while (drawingData.length > 0 && drawingData[drawingData.length - 1].strokeId === last.strokeId) {
+        drawingData.pop();
     }
 }
 
-// Fault tolerance: Resync timer state to all clients
-function resyncTimerToClients(lobby) {
-    if (!lobby.roundStartTime || lobby.gameState !== 'drawing') return;
-    
-    const elapsed = Math.floor((Date.now() - lobby.roundStartTime) / 1000);
-    const remaining = Math.max(0, lobby.drawTime - elapsed);
-    
-    io.to(lobby.id).emit('timerResync', {
-        timeRemaining: remaining,
-        serverTime: Date.now()
-    });
+function parsePlayerName(name) {
+    return typeof name === 'string' ? name.trim().substring(0, MAX_NAME_LENGTH).trim() : '';
 }
 
 io.on('connection', (socket) => {
     console.log('New client connected:', socket.id);
     
-    socket.on('createLobby', (data) => {
-        // Validate player name
-        if (!data.playerName || typeof data.playerName !== 'string') {
-            socket.emit('error', { message: 'Invalid player name' });
-            return;
+    // Register a handler that always receives an object, whatever the client sent
+    const on = (event, handler) => {
+        socket.on(event, (data) => handler(data && typeof data === 'object' ? data : {}));
+    };
+    
+    // The sender's lobby if they are its host; otherwise reports the error and returns null
+    const hostedLobby = (action) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (!lobby) return null;
+        if (lobby.hostId !== socket.id) {
+            socket.emit('error', { message: `Only the host can ${action}` });
+            return null;
         }
-        const playerName = data.playerName.trim().substring(0, 20);
-        if (playerName.length === 0) {
+        return lobby;
+    };
+    
+    // The sender's lobby if they are the sketcher and drawing is under way
+    const sketchingLobby = () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        return lobby && lobby.gameState === 'drawing' && lobby.currentSketcherId === socket.id ? lobby : null;
+    };
+    
+    const leaveCurrentLobby = () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (lobby) removePlayer(lobby, socket.id);
+    };
+    
+    on('createLobby', (data) => {
+        const playerName = parsePlayerName(data.playerName);
+        if (!playerName) {
             socket.emit('error', { message: 'Player name cannot be empty' });
             return;
         }
+        leaveCurrentLobby();
         
-        // Generate unique lobby ID
         let lobbyId;
         do {
             lobbyId = Math.random().toString(36).substring(2, 8).toUpperCase();
-        } while (lobbies.has(lobbyId));
+        } while (lobbyId.length !== 6 || lobbies.has(lobbyId));
         
-        const lobby = createLobby(lobbyId, socket.id, playerName);
-        
-        socket.join(lobbyId);
-        socket.lobbyId = lobbyId;
-        socket.playerName = playerName;
-        socket.isHost = true;
+        const lobby = createLobby(lobbyId, socket.id);
+        const player = addPlayer(lobby, socket, playerName);
         
         socket.emit('lobbyCreated', {
             lobbyId: lobbyId,
-            players: Array.from(lobby.players.values())
+            rejoinToken: player.rejoinToken,
+            players: publicPlayers(lobby)
         });
     });
     
-    socket.on('joinLobby', (data) => {
-        // Validate lobby ID format
-        if (!data.lobbyId || typeof data.lobbyId !== 'string' || !/^[A-Z0-9]{6}$/.test(data.lobbyId)) {
+    on('joinLobby', (data) => {
+        if (typeof data.lobbyId !== 'string' || !/^[A-Z0-9]{6}$/.test(data.lobbyId)) {
             socket.emit('error', { message: 'Invalid lobby ID format' });
             return;
         }
-        
-        // Validate player name
-        if (!data.playerName || typeof data.playerName !== 'string') {
-            socket.emit('error', { message: 'Invalid player name' });
-            return;
-        }
-        const playerName = data.playerName.trim().substring(0, 20);
-        if (playerName.length === 0) {
+        const playerName = parsePlayerName(data.playerName);
+        if (!playerName) {
             socket.emit('error', { message: 'Player name cannot be empty' });
             return;
         }
         
         const lobby = lobbies.get(data.lobbyId);
-        
         if (!lobby) {
             socket.emit('error', { message: 'Lobby not found' });
             return;
         }
-        
+        if (socket.lobbyId === lobby.id) return; // Double click
         if (lobby.gameState !== 'waiting') {
             socket.emit('error', { message: 'Game already in progress' });
             return;
         }
+        leaveCurrentLobby();
         
-        lobby.players.set(socket.id, {
-            id: socket.id,
-            name: playerName,
-            score: 0,
-            hasGuessed: false
-        });
-        lobby.scores.set(socket.id, 0);
-        
-        socket.join(data.lobbyId);
-        socket.lobbyId = data.lobbyId;
-        socket.playerName = playerName;
+        const player = addPlayer(lobby, socket, playerName);
         
         socket.emit('lobbyJoined', {
-            lobbyId: data.lobbyId,
-            players: Array.from(lobby.players.values()),
-            settings: {
-                rounds: lobby.totalRounds,
-                drawTime: lobby.drawTime,
-                maxHints: lobby.maxHints,
-                difficulties: lobby.selectedDifficulties,
-                categories: lobby.selectedCategories,
-                customWordsCount: lobby.customWords.length,
-                useCustomWordsOnly: lobby.useCustomWordsOnly
-            }
+            lobbyId: lobby.id,
+            rejoinToken: player.rejoinToken,
+            players: publicPlayers(lobby),
+            settings: lobbySettings(lobby)
         });
-        
-        io.to(data.lobbyId).emit('playerJoined', {
-            players: Array.from(lobby.players.values())
+        io.to(lobby.id).emit('playerJoined', {
+            players: publicPlayers(lobby)
         });
     });
     
-    socket.on('startGame', (data) => {
-        const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby) return;
+    on('startGame', (data) => {
+        const lobby = hostedLobby('start the game');
+        if (!lobby || isRoundActive(lobby)) return;
         
-        // Only host can start the game
-        if (!socket.isHost) {
-            socket.emit('error', { message: 'Only the host can start the game' });
-            return;
-        }
-        
-        if (lobby.players.size < 2) {
+        if (connectedPlayers(lobby).length < 2) {
             socket.emit('error', { message: 'Need at least 2 players to start' });
             return;
         }
         
-        // Apply game settings if provided (first round only)
-        if (data && lobby.currentRound === 0) {
-            if (data.rounds && Number.isInteger(data.rounds)) {
-                lobby.totalRounds = Math.min(Math.max(data.rounds, 1), 20);
-            }
-            if (data.drawTime && Number.isInteger(data.drawTime)) {
-                lobby.drawTime = Math.min(Math.max(data.drawTime, 30), 300);
-            }
-            if (data.maxHints !== undefined && Number.isInteger(data.maxHints)) {
-                lobby.maxHints = Math.min(Math.max(data.maxHints, 0), 10);
-            }
+        // First round of a new game
+        if (!lobby.gameActive) {
+            applyGameSettings(lobby, data);
+            lobby.currentRound = 0;
+            lobby.sketcherOrder = [];
+            lobby.players.forEach(player => {
+                player.score = 0;
+            });
         }
         
         startRound(lobby);
         
-        io.to(socket.lobbyId).emit('roundStarted', {
+        io.to(lobby.id).emit('roundStarted', {
             sketcherId: lobby.currentSketcherId,
             gameState: lobby.gameState,
             currentRound: lobby.currentRound,
             totalRounds: lobby.totalRounds,
-            players: Array.from(lobby.players.values()),
+            players: publicPlayers(lobby),
             difficulties: lobby.selectedDifficulties,
             categories: lobby.selectedCategories
         });
@@ -859,12 +733,12 @@ io.on('connection', (socket) => {
         });
     });
     
-    socket.on('selectTopic', (data) => {
+    on('selectTopic', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.currentSketcherId !== socket.id) return;
+        if (!lobby || lobby.gameState !== 'choosing' || lobby.currentSketcherId !== socket.id) return;
         
         // Validate topic is one of the provided choices
-        if (!data.topic || !lobby.topicChoices.includes(data.topic)) {
+        if (!lobby.topicChoices.includes(data.topic)) {
             socket.emit('error', { message: 'Invalid topic selection' });
             return;
         }
@@ -872,295 +746,128 @@ io.on('connection', (socket) => {
         lobby.currentTopic = data.topic;
         lobby.gameState = 'drawing';
         lobby.roundStartTime = Date.now();
-        lobby.revealedIndices = [];
-        lobby.hintRevealed = [];
         
         // Create word hint showing format (e.g., "___ _____" for "Ice Cream")
         lobby.currentHint = generateHint(lobby.currentTopic, []);
         
-        io.to(socket.lobbyId).emit('topicSelected', {
+        const payload = {
             gameState: lobby.gameState,
-            topicLength: lobby.currentTopic.length,
             wordHint: lobby.currentHint,
-            drawTime: lobby.drawTime,
-            drawingData: lobby.drawingData
-        });
+            drawTime: lobby.drawTime
+        };
+        socket.broadcast.to(lobby.id).emit('topicSelected', payload);
+        socket.emit('topicSelected', { ...payload, topic: lobby.currentTopic });
         
-        // Start hint timer
-        startHintTimer(lobby, lobby.drawTime);
-        
-        // Set a timer to end the round automatically
-        lobby.roundTimer = setTimeout(() => {
-            if (lobby.gameState === 'drawing') {
-                endRound(lobby);
-            }
-        }, lobby.drawTime * 1000);
+        startHintTimer(lobby);
+        lobby.roundTimer = setTimeout(() => endRound(lobby), lobby.drawTime * 1000);
     });
     
-    socket.on('endGame', () => {
-        const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby) return;
-        
-        // Only host can end the game
-        if (!socket.isHost) {
-            socket.emit('error', { message: 'Only the host can end the game' });
-            return;
-        }
-        
-        if (lobby.gameState === 'choosing' || lobby.gameState === 'drawing') {
-            endRound(lobby, true);
-        }
+    on('endGame', () => {
+        const lobby = hostedLobby('end the game');
+        if (lobby) endGame(lobby);
     });
     
     // Return all players to lobby after game ends
-    socket.on('returnToLobby', () => {
-        const lobby = lobbies.get(socket.lobbyId);
+    on('returnToLobby', () => {
+        const lobby = hostedLobby('return to lobby');
         if (!lobby) return;
         
-        // Only host can return everyone to lobby
-        if (!socket.isHost) {
-            socket.emit('error', { message: 'Only the host can return to lobby' });
-            return;
-        }
-        
-        // Set game state to waiting
+        clearRoundTimers(lobby);
         lobby.gameState = 'waiting';
+        lobby.gameActive = false;
+        lobby.currentTopic = null;
+        lobby.currentHint = '';
+        lobby.drawingData = [];
+        lobby.lastRoundEnd = null;
         
-        // Broadcast to all players in the lobby
         io.to(lobby.id).emit('returnedToLobby');
     });
     
-    socket.on('draw', (data) => {
-        const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.currentSketcherId !== socket.id) return;
+    on('draw', (data) => {
+        const lobby = sketchingLobby();
+        if (!lobby) return;
         
-        // Validate drawing data
-        if (!data || !data.type) return;
-        
+        let action;
         if (data.type === 'clear') {
-            // Clear is valid
+            action = { type: 'clear' };
             lobby.drawingData = [];
-        } else if (data.type === 'line') {
-            // Validate line data
-            if (typeof data.x1 !== 'number' || typeof data.y1 !== 'number' ||
-                typeof data.x2 !== 'number' || typeof data.y2 !== 'number' ||
-                typeof data.size !== 'number' || typeof data.color !== 'string') {
-                return;
-            }
-            
-            // Validate coordinates are within canvas bounds
-            if (data.x1 < 0 || data.x1 > 800 || data.y1 < 0 || data.y1 > 600 ||
-                data.x2 < 0 || data.x2 > 800 || data.y2 < 0 || data.y2 > 600) {
-                return;
-            }
-            
-            // Validate size is reasonable
-            if (data.size < 1 || data.size > 50) {
-                return;
-            }
-            
-            // Validate color is a hex color
-            if (!/^#[0-9A-Fa-f]{6}$/.test(data.color)) {
-                return;
-            }
-            
-            // Validate opacity if provided (optional)
-            if (data.opacity !== undefined && (typeof data.opacity !== 'number' || data.opacity < 0 || data.opacity > 1)) {
-                return;
-            }
-            
-            // Limit drawing data to prevent memory issues
-            if (lobby.drawingData.length < 10000) {
-                lobby.drawingData.push(data);
-            }
-        } else if (data.type === 'fill') {
-            // Validate fill data
-            if (typeof data.x !== 'number' || typeof data.y !== 'number' ||
-                typeof data.color !== 'string') {
-                return;
-            }
-            
-            // Validate coordinates
-            if (data.x < 0 || data.x > 800 || data.y < 0 || data.y > 600) {
-                return;
-            }
-            
-            // Validate color
-            if (!/^#[0-9A-Fa-f]{6}$/.test(data.color)) {
-                return;
-            }
-            
-            if (lobby.drawingData.length < 10000) {
-                lobby.drawingData.push(data);
-            }
-        } else if (data.type === 'shape') {
-            // Validate shape data
-            if (typeof data.shapeType !== 'string' || 
-                typeof data.x1 !== 'number' || typeof data.y1 !== 'number' ||
-                typeof data.x2 !== 'number' || typeof data.y2 !== 'number' ||
-                typeof data.color !== 'string' || typeof data.size !== 'number') {
-                return;
-            }
-            
-            // Validate shape type (including new shapes)
-            if (!['rectangle', 'circle', 'line', 'triangle', 'arrow', 'star'].includes(data.shapeType)) {
-                return;
-            }
-            
-            // Validate coordinates
-            if (data.x1 < 0 || data.x1 > 800 || data.y1 < 0 || data.y1 > 600 ||
-                data.x2 < 0 || data.x2 > 800 || data.y2 < 0 || data.y2 > 600) {
-                return;
-            }
-            
-            // Validate size
-            if (data.size < 1 || data.size > 50) {
-                return;
-            }
-            
-            // Validate color
-            if (!/^#[0-9A-Fa-f]{6}$/.test(data.color)) {
-                return;
-            }
-            
-            // Validate opacity if provided (optional)
-            if (data.opacity !== undefined && (typeof data.opacity !== 'number' || data.opacity < 0 || data.opacity > 1)) {
-                return;
-            }
-            
-            if (lobby.drawingData.length < 10000) {
-                lobby.drawingData.push(data);
-            }
         } else if (data.type === 'undo') {
-            // Remove the last drawing action
-            if (lobby.drawingData.length > 0) {
-                lobby.drawingData.pop();
-            }
+            action = { type: 'undo' };
+            undoLastAction(lobby.drawingData);
         } else {
-            return; // Unknown type
+            action = sanitizeDrawAction(data);
+            if (!action || lobby.drawingData.length >= MAX_DRAWING_ACTIONS) return;
+            lobby.drawingData.push(action);
         }
         
-        socket.broadcast.to(socket.lobbyId).emit('drawing', data);
+        socket.broadcast.to(lobby.id).emit('drawing', action);
     });
     
     // Performance: Handle batched stroke data
-    socket.on('drawBatch', (data) => {
-        const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.currentSketcherId !== socket.id) return;
+    on('drawBatch', (data) => {
+        const lobby = sketchingLobby();
+        if (!lobby || !Array.isArray(data.strokes)) return;
         
-        if (!data.strokes || !Array.isArray(data.strokes)) return;
+        const strokes = data.strokes
+            .map(sanitizeDrawAction)
+            .filter(action => action && action.type === 'line')
+            .slice(0, MAX_DRAWING_ACTIONS - lobby.drawingData.length);
+        if (strokes.length === 0) return;
         
-        const validStrokes = [];
-        
-        for (const stroke of data.strokes) {
-            if (!stroke || stroke.type !== 'line') continue;
-            
-            // Validate line data
-            if (typeof stroke.x1 !== 'number' || typeof stroke.y1 !== 'number' ||
-                typeof stroke.x2 !== 'number' || typeof stroke.y2 !== 'number' ||
-                typeof stroke.size !== 'number' || typeof stroke.color !== 'string') {
-                continue;
-            }
-            
-            // Validate coordinates are within canvas bounds
-            if (stroke.x1 < 0 || stroke.x1 > 800 || stroke.y1 < 0 || stroke.y1 > 600 ||
-                stroke.x2 < 0 || stroke.x2 > 800 || stroke.y2 < 0 || stroke.y2 > 600) {
-                continue;
-            }
-            
-            // Validate size is reasonable
-            if (stroke.size < 1 || stroke.size > 50) {
-                continue;
-            }
-            
-            // Validate color is a hex color
-            if (!/^#[0-9A-Fa-f]{6}$/.test(stroke.color)) {
-                continue;
-            }
-            
-            // Validate opacity if provided (optional)
-            if (stroke.opacity !== undefined && (typeof stroke.opacity !== 'number' || stroke.opacity < 0 || stroke.opacity > 1)) {
-                continue;
-            }
-            
-            validStrokes.push(stroke);
-            
-            // Store in drawing data (limit to prevent memory issues)
-            if (lobby.drawingData.length < 10000) {
-                lobby.drawingData.push(stroke);
-            }
-        }
-        
-        if (validStrokes.length > 0) {
-            socket.broadcast.to(socket.lobbyId).emit('drawingBatch', { strokes: validStrokes });
-        }
+        for (const stroke of strokes) lobby.drawingData.push(stroke);
+        socket.broadcast.to(lobby.id).emit('drawingBatch', { strokes: strokes });
     });
     
-    // Performance: Ping/pong for latency monitoring
-    socket.on('ping', () => {
-        socket.emit('pong');
-    });
-    
-    // Performance: Request canvas state for auto-resync
-    socket.on('requestCanvasState', () => {
-        const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby) return;
-        
-        socket.emit('canvasState', {
-            drawingData: lobby.drawingData
-        });
+    // Performance: Round-trip measurement via acknowledgement
+    socket.on('latency', (ack) => {
+        if (typeof ack === 'function') ack();
     });
     
     // Fault tolerance: Request timer resync from server
-    socket.on('requestTimerResync', () => {
+    on('requestTimerResync', () => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby) return;
-        
-        if (lobby.gameState === 'drawing' && lobby.roundStartTime) {
-            const elapsed = Math.floor((Date.now() - lobby.roundStartTime) / 1000);
-            const remaining = Math.max(0, lobby.drawTime - elapsed);
-            
-            socket.emit('timerResync', {
-                timeRemaining: remaining,
-                serverTime: Date.now()
-            });
-        }
+        if (!lobby || lobby.gameState !== 'drawing') return;
+        socket.emit('timerResync', { timeRemaining: drawTimeRemaining(lobby) });
     });
     
-    // Fault tolerance: Request full game state resync
-    socket.on('requestGameStateResync', () => {
-        const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby) return;
-        
-        let drawTimeRemaining = lobby.drawTime;
-        if (lobby.gameState === 'drawing' && lobby.roundStartTime) {
-            const elapsed = Math.floor((Date.now() - lobby.roundStartTime) / 1000);
-            drawTimeRemaining = Math.max(0, lobby.drawTime - elapsed);
-        }
-        
-        socket.emit('gameStateResync', {
+    // State a rejoining or resyncing player needs. The topic is only included if they know it.
+    const gameStateFor = (lobby) => {
+        const player = lobby.players.get(socket.id);
+        const isSketcher = isRoundActive(lobby) && lobby.currentSketcherId === socket.id;
+        const sketcher = lobby.players.get(lobby.currentSketcherId);
+        return {
             gameState: lobby.gameState,
             currentRound: lobby.currentRound,
             totalRounds: lobby.totalRounds,
-            players: Array.from(lobby.players.values()),
-            isSketcher: lobby.currentSketcherId === socket.id,
-            currentTopic: lobby.currentSketcherId === socket.id ? lobby.currentTopic : null,
-            wordHint: lobby.currentHint || (lobby.currentTopic ? lobby.currentTopic.split('').map(char => char === ' ' ? ' ' : '_').join('') : null),
+            players: publicPlayers(lobby),
+            isSketcher: isSketcher,
+            sketcherName: sketcher ? sketcher.name : '',
+            hasGuessed: player.hasGuessed,
+            topicChoices: isSketcher && lobby.gameState === 'choosing' ? lobby.topicChoices : null,
+            currentTopic: isSketcher || player.hasGuessed ? lobby.currentTopic : null,
+            wordHint: lobby.currentHint,
+            difficulties: lobby.selectedDifficulties,
+            categories: lobby.selectedCategories,
             drawingData: lobby.drawingData,
-            drawTimeRemaining: drawTimeRemaining,
-            serverTime: Date.now()
-        });
+            drawTimeRemaining: drawTimeRemaining(lobby)
+        };
+    };
+    
+    // Fault tolerance: Request full game state resync
+    on('requestGameStateResync', () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        if (lobby) socket.emit('gameStateResync', gameStateFor(lobby));
     });
     
-    socket.on('guess', (data) => {
+    on('guess', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.currentSketcherId === socket.id) return;
+        if (!lobby || lobby.gameState !== 'drawing' || lobby.currentSketcherId === socket.id) return;
         
         const player = lobby.players.get(socket.id);
-        if (!player || player.hasGuessed) return;
+        if (!player || player.hasGuessed || typeof data.guess !== 'string') return;
         
-        // Validate guess input
-        if (!data.guess || typeof data.guess !== 'string') return;
+        const guess = data.guess.trim().replace(/\s+/g, ' ').substring(0, 200);
+        if (!guess) return;
         
         // Rate limiting - check if guessing too fast
         const now = Date.now();
@@ -1168,32 +875,18 @@ io.on('connection', (socket) => {
         if (now - lastGuess < lobby.guessRateLimitMs) {
             socket.emit('rateLimited', { 
                 message: 'Slow down! Wait a moment before guessing again.',
-                waitMs: lobby.guessRateLimitMs - (now - lastGuess)
+                waitMs: lobby.guessRateLimitMs - (now - lastGuess),
+                guess: guess // Lets the client put the rejected text back in the input
             });
             return;
         }
         lobby.lastGuessTime.set(socket.id, now);
         
-        const guess = data.guess.trim().replace(/\s+/g, ' ').toLowerCase();
-        const rawGuess = data.guess.trim().replace(/\s+/g, ' '); // Keep original casing for display
-        const correctAnswer = lobby.currentTopic.trim().replace(/\s+/g, ' ').toLowerCase();
-        
-        // Anti-cheese: check if guess is too close but not exact
-        if (isGuessTooClose(guess, correctAnswer)) {
-            socket.emit('antiCheese', { 
-                message: 'Nice try! But that guess is not allowed.'
-            });
-            return;
-        }
-        
-        if (guess === correctAnswer) {
+        if (normalizeAnswer(guess) === normalizeAnswer(lobby.currentTopic)) {
             player.hasGuessed = true;
-            const timeTaken = Date.now() - lobby.roundStartTime;
-            const position = lobby.guesses.length;
-            const points = calculatePoints(position, lobby.players.size - 1, timeTaken);
-            
+            const timeTaken = now - lobby.roundStartTime;
+            const points = calculatePoints(lobby.guesses.length, timeTaken);
             player.score += points;
-            lobby.scores.set(socket.id, player.score);
             
             lobby.guesses.push({
                 playerId: socket.id,
@@ -1202,175 +895,104 @@ io.on('connection', (socket) => {
                 points: points
             });
             
-            // Send correct guess notification to everyone (with topic for the guesser)
-            // Send topic only to the player who guessed
-            socket.emit('correctGuess', {
+            const payload = {
+                playerId: socket.id,
                 playerName: player.name,
                 points: points,
                 guessCount: lobby.guesses.length,
-                players: Array.from(lobby.players.values()),
-                topic: lobby.currentTopic // Reveal word to the person who guessed
-            });
+                players: publicPlayers(lobby)
+            };
+            // Reveal the word only to the person who guessed it
+            socket.emit('correctGuess', { ...payload, topic: lobby.currentTopic });
+            socket.broadcast.to(lobby.id).emit('correctGuess', payload);
             
-            // Send to everyone else without the topic
-            socket.broadcast.to(socket.lobbyId).emit('correctGuess', {
+            endRoundIfAllGuessed(lobby);
+            return;
+        }
+        
+        // Anti-cheese: check if guess is too close but not exact
+        if (isGuessTooClose(guess, lobby.currentTopic)) {
+            socket.emit('antiCheese', { 
+                message: 'Nice try! But that guess is not allowed.'
+            });
+            return;
+        }
+        
+        // Wrong guess: show it in chat. If it spells out the answer, players who are still
+        // guessing must not see it.
+        const isSpoiler = containsAnswer(guess, lobby.currentTopic);
+        for (const [playerId, p] of lobby.players) {
+            if (isSpoiler && !p.hasGuessed && playerId !== socket.id && playerId !== lobby.currentSketcherId) continue;
+            io.to(playerId).emit('guessAttempt', {
+                playerId: socket.id,
                 playerName: player.name,
-                points: points,
-                guessCount: lobby.guesses.length,
-                players: Array.from(lobby.players.values())
+                guess: guess
             });
-            
-            // Check if all players have guessed
-            const nonSketcherPlayers = Array.from(lobby.players.values()).filter(
-                p => p.id !== lobby.currentSketcherId
-            );
-            const allGuessed = nonSketcherPlayers.every(p => p.hasGuessed);
-            
-            if (allGuessed) {
-                endRound(lobby);
-            }
-        } else {
-            // Wrong guess - broadcast to all players in chat
-            // Send different versions depending on whether player has guessed correctly
-            const needsCensoring = containsAnswer(guess, correctAnswer);
-            const censoredGuess = needsCensoring ? censorWord(rawGuess, lobby.currentTopic) : rawGuess;
-            
-            // Send to each player individually with appropriate censoring
-            for (const [playerId, p] of lobby.players) {
-                // Sketcher and players who have guessed see censored version (they know the word anyway)
-                // Players who haven't guessed see raw version (censoring would give hints)
-                const showCensored = playerId === lobby.currentSketcherId || p.hasGuessed;
-                const guessToShow = (needsCensoring && showCensored) ? censoredGuess : rawGuess;
-                
-                io.to(playerId).emit('guessAttempt', {
-                    playerId: socket.id,
-                    playerName: player.name,
-                    guess: guessToShow
-                });
-            }
-            
-            // Check for close guess (Levenshtein distance 1-2 from correct answer)
-            const distance = levenshteinDistance(guess, correctAnswer);
-            if (distance > 0 && distance <= 2 && guess.length >= 3) {
-                io.to(socket.lobbyId).emit('closeGuess', {
-                    playerId: socket.id,
-                    playerName: player.name
-                });
-            }
-            
-            // Also send specific feedback to the guesser
-            socket.emit('wrongGuess', { guess: rawGuess });
+        }
+        
+        // Check for close guess (Levenshtein distance 1-2 from correct answer)
+        const distance = levenshteinDistance(guess.toLowerCase(), lobby.currentTopic.toLowerCase());
+        if (distance <= 2 && guess.length >= 3) {
+            io.to(lobby.id).emit('closeGuess', {
+                playerId: socket.id,
+                playerName: player.name
+            });
         }
     });
     
     // Custom words management
-    socket.on('updateCustomWords', (data) => {
-        const lobby = lobbies.get(socket.lobbyId);
+    on('updateCustomWords', (data) => {
+        const lobby = hostedLobby('update custom words');
         if (!lobby) return;
         
-        // Only host can update custom words
-        if (!socket.isHost) {
-            socket.emit('error', { message: 'Only the host can update custom words' });
-            return;
-        }
-        
-        // Validate words array
         if (!Array.isArray(data.words)) {
             socket.emit('error', { message: 'Invalid words format' });
             return;
         }
         
-        // Sanitize and validate each word
-        const sanitizedWords = data.words
-            .map(word => typeof word === 'string' ? word.trim().substring(0, 50) : '')
-            .filter(word => word.length > 0 && word.length <= 50);
-        
-        // Limit to 100 custom words
-        lobby.customWords = sanitizedWords.slice(0, 100);
-        lobby.useCustomWordsOnly = Boolean(data.useCustomWordsOnly) && sanitizedWords.length >= 3;
+        // Sanitize, drop duplicates (ignoring case) and limit to 100 words
+        const unique = new Map();
+        for (const word of data.words) {
+            if (typeof word !== 'string') continue;
+            const clean = word.trim().replace(/\s+/g, ' ').substring(0, 50).trim();
+            if (clean && !unique.has(clean.toLowerCase())) unique.set(clean.toLowerCase(), clean);
+            if (unique.size === 100) break;
+        }
+        lobby.customWords = Array.from(unique.values());
+        lobby.useCustomWordsOnly = Boolean(data.useCustomWordsOnly) && lobby.customWords.length >= 3;
         
         socket.emit('customWordsUpdated', {
             words: lobby.customWords,
             useCustomWordsOnly: lobby.useCustomWordsOnly
         });
-        
-        // Notify all players of custom words change
-        io.to(socket.lobbyId).emit('settingsChanged', {
-            settings: {
-                rounds: lobby.totalRounds,
-                drawTime: lobby.drawTime,
-                maxHints: lobby.maxHints,
-                difficulties: lobby.selectedDifficulties,
-                categories: lobby.selectedCategories,
-                customWordsCount: lobby.customWords.length,
-                useCustomWordsOnly: lobby.useCustomWordsOnly
-            }
-        });
+        io.to(lobby.id).emit('settingsChanged', { settings: lobbySettings(lobby) });
     });
     
     // Update game settings (rounds, draw time, hints)
-    socket.on('updateGameSettings', (data) => {
-        const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby) return;
+    on('updateGameSettings', (data) => {
+        const lobby = hostedLobby('update settings');
+        if (!lobby || lobby.gameActive) return; // Fixed once the game is running
         
-        // Only host can update settings
-        if (!socket.isHost) {
-            socket.emit('error', { message: 'Only the host can update settings' });
-            return;
-        }
-        
-        // Only update settings in lobby state (before game starts)
-        if (lobby.gameState !== 'lobby') return;
-        
-        // Validate and apply settings
-        if (data.rounds && Number.isInteger(data.rounds)) {
-            lobby.totalRounds = Math.min(Math.max(data.rounds, 1), 20);
-        }
-        if (data.drawTime && Number.isInteger(data.drawTime)) {
-            lobby.drawTime = Math.min(Math.max(data.drawTime, 30), 300);
-        }
-        if (data.maxHints !== undefined && Number.isInteger(data.maxHints)) {
-            lobby.maxHints = Math.min(Math.max(data.maxHints, 0), 10);
-        }
-        
-        // Notify all players
-        io.to(socket.lobbyId).emit('settingsChanged', {
-            settings: {
-                rounds: lobby.totalRounds,
-                drawTime: lobby.drawTime,
-                maxHints: lobby.maxHints,
-                difficulties: lobby.selectedDifficulties,
-                categories: lobby.selectedCategories,
-                customWordsCount: lobby.customWords.length,
-                useCustomWordsOnly: lobby.useCustomWordsOnly
-            }
-        });
+        applyGameSettings(lobby, data);
+        io.to(lobby.id).emit('settingsChanged', { settings: lobbySettings(lobby) });
     });
     
     // Update word pack settings
-    socket.on('updateWordPacks', (data) => {
-        const lobby = lobbies.get(socket.lobbyId);
+    on('updateWordPacks', (data) => {
+        const lobby = hostedLobby('update word packs');
         if (!lobby) return;
         
-        // Only host can update word packs
-        if (!socket.isHost) {
-            socket.emit('error', { message: 'Only the host can update word packs' });
-            return;
-        }
-        
-        // Validate difficulties
         const validDifficulties = ['easy', 'medium', 'hard'];
         if (Array.isArray(data.difficulties)) {
-            lobby.selectedDifficulties = data.difficulties.filter(d => validDifficulties.includes(d));
+            lobby.selectedDifficulties = validDifficulties.filter(d => data.difficulties.includes(d));
             if (lobby.selectedDifficulties.length === 0) {
                 lobby.selectedDifficulties = ['easy', 'medium'];
             }
         }
         
-        // Validate categories
         const validCategories = ['general', 'animals', 'food', 'gaming', 'anime'];
         if (Array.isArray(data.categories)) {
-            lobby.selectedCategories = data.categories.filter(c => validCategories.includes(c));
+            lobby.selectedCategories = validCategories.filter(c => data.categories.includes(c));
             if (lobby.selectedCategories.length === 0) {
                 lobby.selectedCategories = ['general'];
             }
@@ -1380,146 +1002,68 @@ io.on('connection', (socket) => {
             difficulties: lobby.selectedDifficulties,
             categories: lobby.selectedCategories
         });
-        
-        // Notify all players with full settings
-        io.to(socket.lobbyId).emit('settingsChanged', {
-            settings: {
-                rounds: lobby.totalRounds,
-                drawTime: lobby.drawTime,
-                maxHints: lobby.maxHints,
-                difficulties: lobby.selectedDifficulties,
-                categories: lobby.selectedCategories,
-                customWordsCount: lobby.customWords.length,
-                useCustomWordsOnly: lobby.useCustomWordsOnly
-            }
-        });
+        io.to(lobby.id).emit('settingsChanged', { settings: lobbySettings(lobby) });
     });
     
     // Kick player (host only)
-    socket.on('kickPlayer', (data) => {
-        const lobby = lobbies.get(socket.lobbyId);
+    on('kickPlayer', (data) => {
+        const lobby = hostedLobby('kick players');
         if (!lobby) return;
         
-        // Only host can kick players
-        if (lobby.hostId !== socket.id) {
-            socket.emit('error', { message: 'Only the host can kick players' });
-            return;
-        }
-        
-        // Validate player ID
-        if (!data.playerId || typeof data.playerId !== 'string') {
-            socket.emit('error', { message: 'Invalid player ID' });
-            return;
-        }
-        
-        // Can't kick yourself
         if (data.playerId === socket.id) {
             socket.emit('error', { message: 'Cannot kick yourself' });
             return;
         }
-        
-        // Check if player exists
-        const playerToKick = lobby.players.get(data.playerId);
-        if (!playerToKick) {
+        if (!lobby.players.has(data.playerId)) {
             socket.emit('error', { message: 'Player not found' });
             return;
         }
         
-        // Remove player from lobby
-        const kickedPlayerName = playerToKick.name;
-        lobby.players.delete(data.playerId);
-        lobby.scores.delete(data.playerId);
-        
-        // Notify the kicked player
         io.to(data.playerId).emit('kicked', { 
             message: 'You have been kicked from the lobby by the host.' 
         });
-        
-        // Make the kicked player leave the room
-        const kickedSocket = io.sockets.sockets.get(data.playerId);
-        if (kickedSocket) {
-            kickedSocket.leave(socket.lobbyId);
-            kickedSocket.lobbyId = null;
-            kickedSocket.playerName = null;
-            kickedSocket.isHost = false;
-        }
-        
-        // Notify remaining players
-        io.to(socket.lobbyId).emit('playerKicked', {
-            playerName: kickedPlayerName,
-            players: Array.from(lobby.players.values())
-        });
-        
-        // If kicked player was sketcher, end round
-        if (lobby.currentSketcherId === data.playerId && 
-            (lobby.gameState === 'choosing' || lobby.gameState === 'drawing')) {
-            endRound(lobby);
-        }
+        removePlayer(lobby, data.playerId, 'playerKicked');
     });
     
     // Chat message
-    socket.on('chatMessage', (data) => {
+    on('chatMessage', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby) return;
+        const player = lobby && lobby.players.get(socket.id);
+        if (!player || typeof data.message !== 'string') return;
         
-        const player = lobby.players.get(socket.id);
-        if (!player) return;
-        
-        // Validate message
-        if (!data.message || typeof data.message !== 'string') return;
-        
-        // Sanitize and limit message length
         let message = data.message.trim().substring(0, 200);
         if (message.length === 0) return;
         
-        // If player has guessed correctly during drawing phase, censor the word
-        // to prevent them from revealing the answer to others
-        if (lobby.gameState === 'drawing' && lobby.currentTopic && 
-            (player.hasGuessed || socket.id === lobby.currentSketcherId)) {
-            if (containsAnswer(message.toLowerCase(), lobby.currentTopic.toLowerCase())) {
-                message = censorWord(message, lobby.currentTopic);
-            }
+        // Players who know the word must not reveal it to those still guessing
+        if (lobby.gameState === 'drawing' && (player.hasGuessed || socket.id === lobby.currentSketcherId)) {
+            message = maskAnswer(message, lobby.currentTopic);
         }
         
-        // Create chat message object
-        const chatMessage = {
+        io.to(lobby.id).emit('chatMessage', {
             id: Date.now(),
             playerId: socket.id,
             playerName: player.name,
             message: message,
             timestamp: Date.now()
-        };
-        
-        // Store in lobby (limit to last 100 messages)
-        lobby.chatMessages.push(chatMessage);
-        if (lobby.chatMessages.length > 100) {
-            lobby.chatMessages.shift();
-        }
-        
-        // Broadcast to all players in lobby
-        io.to(socket.lobbyId).emit('chatMessage', chatMessage);
+        });
     });
     
     // Emoji reaction
-    socket.on('emojiReaction', (data) => {
+    on('emojiReaction', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby) return;
-        
-        const player = lobby.players.get(socket.id);
+        const player = lobby && lobby.players.get(socket.id);
         if (!player) return;
         
         // Validate emoji - allow only specific emojis
         const allowedEmojis = ['👍', '😂', '😮', '🔥', '❤️', '👏'];
-        if (!data.emoji || !allowedEmojis.includes(data.emoji)) return;
+        if (!allowedEmojis.includes(data.emoji)) return;
         
         // Rate limiting for reactions (500ms between reactions)
         const now = Date.now();
-        const lastReaction = player.lastReactionTime || 0;
-        if (now - lastReaction < 500) return;
+        if (now - (player.lastReactionTime || 0) < 500) return;
         player.lastReactionTime = now;
         
-        // Broadcast reaction to all players in lobby
-        io.to(socket.lobbyId).emit('emojiReaction', {
+        io.to(lobby.id).emit('emojiReaction', {
             playerId: socket.id,
             playerName: player.name,
             emoji: data.emoji
@@ -1527,187 +1071,96 @@ io.on('connection', (socket) => {
     });
     
     // Leave lobby
-    socket.on('leaveLobby', () => {
-        if (socket.lobbyId) {
-            const lobby = lobbies.get(socket.lobbyId);
-            if (lobby) {
-                lobby.players.delete(socket.id);
-                socket.leave(socket.lobbyId);
-                
-                if (lobby.players.size === 0) {
-                    // Clear timer before deleting lobby
-                    if (lobby.roundTimer) {
-                        clearTimeout(lobby.roundTimer);
-                    }
-                    lobbies.delete(socket.lobbyId);
-                } else {
-                    // If this was the host, transfer host to first remaining player
-                    if (socket.isHost) {
-                        const newHostId = Array.from(lobby.players.keys())[0];
-                        lobby.hostId = newHostId;
-                        io.to(newHostId).emit('becameHost');
-                    }
-                    
-                    io.to(socket.lobbyId).emit('playerLeft', {
-                        players: Array.from(lobby.players.values())
-                    });
-                    
-                    // If sketcher left during game, end round
-                    if (lobby.currentSketcherId === socket.id && 
-                        (lobby.gameState === 'choosing' || lobby.gameState === 'drawing')) {
-                        endRound(lobby);
-                    }
-                }
-                
-                socket.lobbyId = null;
-                socket.playerName = null;
-                socket.isHost = false;
-                
-                socket.emit('leftLobby');
-            }
-        }
+    on('leaveLobby', () => {
+        leaveCurrentLobby();
+        socket.emit('leftLobby');
     });
     
     // Reconnection support
-    socket.on('rejoinLobby', (data) => {
-        // Validate lobby ID format
-        if (!data.lobbyId || typeof data.lobbyId !== 'string' || !/^[A-Z0-9]{6}$/.test(data.lobbyId)) {
-            socket.emit('rejoinFailed', { message: 'Invalid lobby ID' });
-            return;
-        }
-        
-        // Validate player name
-        if (!data.playerName || typeof data.playerName !== 'string') {
-            socket.emit('rejoinFailed', { message: 'Invalid player name' });
-            return;
-        }
-        const playerName = data.playerName.trim().substring(0, 20);
-        if (playerName.length === 0) {
-            socket.emit('rejoinFailed', { message: 'Player name cannot be empty' });
-            return;
-        }
+    on('rejoinLobby', (data) => {
+        if (socket.lobbyId) return;
         
         const lobby = lobbies.get(data.lobbyId);
-        
         if (!lobby) {
-            socket.emit('rejoinFailed', { message: 'Lobby not found' });
+            socket.emit('rejoinFailed', { message: 'That lobby no longer exists' });
             return;
         }
         
-        // Check if player was in this lobby by name
-        let existingPlayer = null;
-        for (const [id, player] of lobby.players) {
-            if (player.name === playerName) {
-                existingPlayer = { id, player };
-                break;
-            }
-        }
+        let player = Array.from(lobby.players.values()).find(p => p.rejoinToken === data.rejoinToken);
+        const previousId = player ? player.id : null;
         
-        // Add player to lobby (either rejoin or new join)
-        const isRejoining = existingPlayer !== null;
-        const wasHost = data.wasHost && lobby.hostId === existingPlayer?.id;
-        
-        if (existingPlayer) {
-            // Fault tolerance: Cancel the disconnection timeout
-            const existingTimeout = lobby.disconnectionTimeouts.get(existingPlayer.id);
-            if (existingTimeout) {
-                clearTimeout(existingTimeout);
-                lobby.disconnectionTimeouts.delete(existingPlayer.id);
+        if (player) {
+            clearTimeout(lobby.disconnectionTimeouts.get(previousId));
+            lobby.disconnectionTimeouts.delete(previousId);
+            
+            // The old connection may still look alive (duplicated tab, or a drop we have not noticed yet)
+            const oldSocket = io.sockets.sockets.get(previousId);
+            if (oldSocket) {
+                oldSocket.leave(lobby.id);
+                oldSocket.lobbyId = null;
+                oldSocket.emit('kicked', { message: 'You joined this lobby from another tab.' });
             }
             
-            // Remove old player entry
-            lobby.players.delete(existingPlayer.id);
-            lobby.scores.delete(existingPlayer.id);
-            
-            // Update references if this was the sketcher
-            if (lobby.currentSketcherId === existingPlayer.id) {
-                lobby.currentSketcherId = socket.id;
-            }
-            
-            // Update sketcher order if needed
-            const orderIdx = lobby.sketcherOrder.indexOf(existingPlayer.id);
-            if (orderIdx !== -1) {
-                lobby.sketcherOrder[orderIdx] = socket.id;
-            }
-            
-            // Preserve score and clear disconnected flag
-            lobby.players.set(socket.id, {
-                id: socket.id,
-                name: playerName,
-                score: existingPlayer.player.score,
-                hasGuessed: existingPlayer.player.hasGuessed,
-                disconnected: false,
-                disconnectedAt: null
+            // Everything keyed by socket id moves to the new id; join order is kept
+            const remap = id => (id === previousId ? socket.id : id);
+            player.id = socket.id;
+            player.disconnected = false;
+            lobby.players = new Map(Array.from(lobby.players.values()).map(p => [p.id, p]));
+            lobby.sketcherOrder = lobby.sketcherOrder.map(remap);
+            lobby.currentSketcherId = remap(lobby.currentSketcherId);
+            lobby.hostId = remap(lobby.hostId);
+            lobby.returningHostId = remap(lobby.returningHostId);
+            lobby.guesses.forEach(g => {
+                g.playerId = remap(g.playerId);
             });
-            lobby.scores.set(socket.id, existingPlayer.player.score);
-            
-            // Transfer host if necessary
-            if (wasHost) {
-                lobby.hostId = socket.id;
-            }
+            socket.join(lobby.id);
+            socket.lobbyId = lobby.id;
         } else {
-            // New player joining an existing game
-            if (lobby.gameState !== 'waiting') {
+            // Removed after the grace period: rejoin as a new player if the game allows it
+            const playerName = parsePlayerName(data.playerName);
+            if (lobby.gameState !== 'waiting' || !playerName) {
                 socket.emit('rejoinFailed', { message: 'Game already in progress' });
                 return;
             }
-            
-            lobby.players.set(socket.id, {
-                id: socket.id,
-                name: playerName,
-                score: 0,
-                hasGuessed: false
-            });
-            lobby.scores.set(socket.id, 0);
+            player = addPlayer(lobby, socket, playerName);
         }
         
-        socket.join(data.lobbyId);
-        socket.lobbyId = data.lobbyId;
-        socket.playerName = playerName;
-        socket.isHost = lobby.hostId === socket.id;
-        
-        // Calculate remaining draw time if in drawing state
-        let drawTimeRemaining = lobby.drawTime;
-        if (lobby.gameState === 'drawing' && lobby.roundStartTime) {
-            const elapsed = Math.floor((Date.now() - lobby.roundStartTime) / 1000);
-            drawTimeRemaining = Math.max(0, lobby.drawTime - elapsed);
+        // The original host gets the role back; anyone takes over from a host who is still gone
+        const host = lobby.players.get(lobby.hostId);
+        const isReturningHost = lobby.returningHostId === socket.id;
+        if (isReturningHost) lobby.returningHostId = null;
+        if (lobby.hostId !== socket.id && (isReturningHost || !host || host.disconnected)) {
+            setHost(lobby, player);
         }
+        const isHost = lobby.hostId === socket.id;
         
-        // Send appropriate response based on game state
         socket.emit('rejoinSuccess', {
-            lobbyId: data.lobbyId,
-            players: Array.from(lobby.players.values()),
-            isHost: socket.isHost,
-            gameState: lobby.gameState,
-            currentRound: lobby.currentRound,
-            totalRounds: lobby.totalRounds,
-            isSketcher: lobby.currentSketcherId === socket.id,
-            currentTopic: lobby.currentSketcherId === socket.id ? lobby.currentTopic : null,
-            wordHint: lobby.currentHint || (lobby.currentTopic ? lobby.currentTopic.split('').map(char => char === ' ' ? ' ' : '_').join('') : null),
-            drawingData: lobby.drawingData,
-            drawTime: lobby.drawTime,
-            drawTimeRemaining: drawTimeRemaining,
-            serverTime: Date.now()
+            lobbyId: lobby.id,
+            rejoinToken: player.rejoinToken,
+            isHost: isHost,
+            settings: lobbySettings(lobby),
+            customWords: isHost ? lobby.customWords : undefined,
+            ...gameStateFor(lobby)
         });
+        if (lobby.gameState === 'finished' && lobby.lastRoundEnd) {
+            socket.emit('roundEnded', lobby.lastRoundEnd);
+        }
         
         // Notify other players about reconnection
-        io.to(data.lobbyId).emit('playerReconnected', {
+        io.to(lobby.id).emit('playerReconnected', {
             playerId: socket.id,
-            playerName: playerName,
-            players: Array.from(lobby.players.values())
+            previousId: previousId,
+            playerName: player.name,
+            players: publicPlayers(lobby)
         });
     });
     
     socket.on('disconnect', () => {
         console.log('Client disconnected:', socket.id);
         
-        if (socket.lobbyId) {
-            const lobby = lobbies.get(socket.lobbyId);
-            if (lobby) {
-                // Use the fault tolerance handler
-                handlePlayerDisconnection(lobby, socket, socket.lobbyId);
-            }
-        }
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        if (player) handlePlayerDisconnection(lobby, player);
     });
 });
 
