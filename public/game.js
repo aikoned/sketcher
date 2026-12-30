@@ -122,6 +122,9 @@ const roundsInput = document.getElementById('roundsInput');
 const drawTimeInput = document.getElementById('drawTimeInput');
 const maxHintsInput = document.getElementById('maxHintsInput');
 const throwStuffInput = document.getElementById('throwStuffInput');
+const mashupsInput = document.getElementById('mashupsInput');
+const sabotageInput = document.getElementById('sabotageInput');
+const modePicker = document.getElementById('modePicker');
 const settingsViewMode = document.getElementById('settingsViewMode');
 
 const topicChoices = document.getElementById('topicChoices');
@@ -220,6 +223,8 @@ const welcomeError = document.getElementById('welcomeError');
 const copyInviteBtn = document.getElementById('copyInviteBtn');
 const startReason = document.getElementById('startReason');
 const gameLength = document.getElementById('gameLength');
+const mashupBadge = document.getElementById('mashupBadge');
+const revealedMashup = document.getElementById('revealedMashup');
 const topicCountdown = document.getElementById('topicCountdown');
 const nextRoundStatus = document.getElementById('nextRoundStatus');
 const pauseNextRoundBtn = document.getElementById('pauseNextRoundBtn');
@@ -293,11 +298,12 @@ const LAG_THRESHOLD_POOR = 300; // ms
 let currentSketcherName = ''; // Track current sketcher's name
 
 const DEFAULT_SETTINGS = {
-    rounds: 2, drawTime: 90, maxHints: 3, throwStuff: true,
+    mode: 'classic', rounds: 2, drawTime: 90, maxHints: 3, throwStuff: true, mashups: 'off', sabotage: false,
     difficulties: ['easy', 'medium'], categories: ['general', 'actions', 'cursed'],
     customWords: '', useCustomWordsOnly: false
 };
 const MIN_CUSTOM_WORDS = 3; // Needed to play with custom words only
+const MIN_MASHUP_WORDS = 3; // Of those, single words needed for mash-ups
 const TURN_BREAK_SECONDS = 10; // Between turns; only used to estimate the length of a game
 
 // QOL: Load persistent settings from localStorage
@@ -507,12 +513,87 @@ startGameBtn.addEventListener('click', () => {
     socket.emit('startGame', basicSettings());
 });
 
+// Game modes: { id, name, blurb, minPlayers, settings } as listed by the server. The picker only
+// appears once there are two; settings a mode doesn't use are hidden.
+let gameModes = [];
+let currentMode = null;
+
+function setModes(modes) {
+    gameModes = modes;
+    modePicker.classList.toggle('hidden', modes.length < 2);
+    modePicker.replaceChildren(...modes.map(mode => {
+        const label = document.createElement('label');
+        label.className = 'mode-card';
+        const radio = document.createElement('input');
+        radio.type = 'radio';
+        radio.name = 'mode';
+        radio.value = mode.id;
+        radio.addEventListener('change', () => {
+            showMode(mode.id);
+            emitSettingsUpdate();
+            saveHostSettings();
+        });
+        const name = document.createElement('b');
+        name.textContent = mode.name;
+        const blurb = document.createElement('span');
+        blurb.textContent = mode.blurb;
+        const players = document.createElement('small');
+        players.textContent = `${mode.minPlayers}+ players`;
+        label.append(radio, name, blurb, players);
+        return label;
+    }));
+    showMode(DEFAULT_SETTINGS.mode);
+}
+
+// An unknown mode, perhaps remembered from an older version, becomes the first one
+function showMode(id) {
+    currentMode = gameModes.find(mode => mode.id === id) || gameModes[0];
+    for (const radio of modePicker.querySelectorAll('input')) radio.checked = radio.value === currentMode.id;
+    for (const element of lobbySettings.querySelectorAll('[data-setting]')) {
+        element.classList.toggle('hidden', !currentMode.settings.includes(element.dataset.setting));
+    }
+    if (tabWords.classList.contains('hidden')) showTab(tabGame);
+    updateStartState();
+}
+
+// Tabs: each button shows the element named by its aria-controls
+const tabGame = document.getElementById('tabGame');
+const tabWords = document.getElementById('tabWords');
+
+function showTab(tab) {
+    for (const other of tab.parentElement.children) {
+        const isShown = other === tab;
+        other.setAttribute('aria-selected', isShown);
+        other.tabIndex = isShown ? 0 : -1;
+        document.getElementById(other.getAttribute('aria-controls')).classList.toggle('hidden', !isShown);
+    }
+}
+
+for (const tabs of document.querySelectorAll('[role="tablist"]')) {
+    tabs.addEventListener('click', (e) => {
+        const tab = e.target.closest('[role="tab"]');
+        if (tab) showTab(tab);
+    });
+    tabs.addEventListener('keydown', (e) => {
+        const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        const tab = e.target.closest('[role="tab"]');
+        if (!step || !tab) return;
+        const shown = [...tabs.children].filter(other => !other.classList.contains('hidden'));
+        const next = shown[(shown.indexOf(tab) + step + shown.length) % shown.length];
+        showTab(next);
+        next.focus();
+    });
+}
+
 function basicSettings() {
     return {
+        mode: currentMode ? currentMode.id : DEFAULT_SETTINGS.mode,
         rounds: parseInt(roundsInput.value) || DEFAULT_SETTINGS.rounds,
         drawTime: parseInt(drawTimeInput.value) || DEFAULT_SETTINGS.drawTime,
         maxHints: parseInt(maxHintsInput.value),
-        throwStuff: throwStuffInput.value === 'on'
+        throwStuff: throwStuffInput.value === 'on',
+        mashups: mashupsInput.value,
+        sabotage: sabotageInput.value === 'on'
     };
 }
 
@@ -523,9 +604,10 @@ function emitSettingsUpdate() {
     updateGameLength();
 }
 
-for (const input of [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput]) {
+for (const input of [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, sabotageInput]) {
     input.addEventListener('change', () => {
         emitSettingsUpdate();
+        updateCustomWordsWarning();
         saveHostSettings();
     });
 }
@@ -737,48 +819,57 @@ if (saveReplayBtn) {
 }
 
 function saveReplayAsPNG() {
+    savePicture(lastReplayData);
+}
+
+function savePicture(actions) {
     // Render the finished drawing at full size, whether or not the replay has been played
     const finished = createBoard(document.createElement('canvas'), CANVAS_SCALE);
-    finished.apply(lastReplayData);
+    finished.apply(actions);
     downloadCanvas(finished.canvas);
 }
 
 // Save a time-lapse of the drawing (see clip.js). It works on its own copy of the drawing, so the
 // next turn can start in the meantime.
-let isSavingClip = false;
+const saveDrawingClipBtn = document.getElementById('saveDrawingClipBtn'); // In the gallery
+let filmingBtn = null; // The button whose clip is being made; one at a time
 
-saveClipBtn.addEventListener('click', async () => {
-    if (isSavingClip || lastReplayData.length === 0) return;
-    isSavingClip = true;
-    showClipProgress(0);
-    try {
-        const { blob, extension } = await SketcherClip.record({
-            actions: [...lastReplayData],
-            topic: lastReplayTopic,
-            artist: lastReplayArtist
-        }, showClipProgress);
-        downloadBlob(blob, `sketcher-clip-${Date.now()}.${extension}`);
-        addGameMessage(extension === 'png' ? "This browser can't record clips, so we saved a picture" : 'Clip saved!',
-            extension === 'png' ? 'warning' : 'info');
-    } catch (e) {
-        console.warn('Failed to save the clip:', e);
-        addGameMessage("Sorry, the clip couldn't be saved", 'warning');
-    }
-    isSavingClip = false;
-    updateClipButton();
+saveClipBtn.addEventListener('click', () => {
+    if (lastReplayData.length === 0) return;
+    saveClip(saveClipBtn, { actions: [...lastReplayData], topic: lastReplayTopic, artist: lastReplayArtist }, addGameMessage);
 });
 
+// Films a drawing ({ actions, topic, artist }) and reports how it went with say(text, type)
+async function saveClip(button, drawing, say) {
+    if (filmingBtn || !drawing) return;
+    filmingBtn = button;
+    showClipProgress(0);
+    try {
+        const { blob, extension } = await SketcherClip.record(drawing, showClipProgress);
+        downloadBlob(blob, `sketcher-clip-${Date.now()}.${extension}`);
+        if (extension === 'png') say("This browser can't record clips, so we saved a picture", 'warning');
+        else say('Clip saved!', 'info');
+    } catch (e) {
+        console.warn('Failed to save the clip:', e);
+        say("Sorry, the clip couldn't be saved", 'warning');
+    }
+    filmingBtn = null;
+    updateClipButtons();
+}
+
 function showClipProgress(progress) {
-    saveClipBtn.textContent = `Filming ${Math.round(progress * 100)}%`;
-    saveClipBtn.style.setProperty('--progress', progress);
-    updateClipButton();
+    filmingBtn.textContent = `Filming ${Math.round(progress * 100)}%`;
+    filmingBtn.style.setProperty('--progress', progress);
+    updateClipButtons();
 }
 
 // aria-disabled instead of disabled: the button keeps the keyboard focus while it works
-function updateClipButton() {
-    saveClipBtn.classList.toggle('is-filming', isSavingClip);
-    saveClipBtn.setAttribute('aria-disabled', isSavingClip || lastReplayData.length === 0);
-    if (!isSavingClip) saveClipBtn.textContent = 'Save clip';
+function updateClipButtons() {
+    for (const [button, hasDrawing] of [[saveClipBtn, lastReplayData.length > 0], [saveDrawingClipBtn, Boolean(Gallery.openedDrawing())]]) {
+        button.classList.toggle('is-filming', button === filmingBtn);
+        button.setAttribute('aria-disabled', filmingBtn !== null || !hasDrawing);
+        if (button !== filmingBtn) button.textContent = 'Save clip';
+    }
 }
 
 function downloadBlob(blob, filename) {
@@ -1014,16 +1105,22 @@ function updateCustomWordsWarning(savedWords) {
     // The server knows better which words count as the same
     const count = Array.isArray(savedWords) ? savedWords.length : new Set(typed).size;
     const missing = MIN_CUSTOM_WORDS - count;
-    const show = isHost && useCustomWordsOnly.checked && missing > 0;
-    customWordsWarning.classList.toggle('hidden', !show);
-    if (show) {
-        customWordsWarning.textContent = `Add ${missing} more ${missing === 1 ? 'word' : 'words'} to play with only your own. Until then the word packs are used too.`;
+    const missingSingles = MIN_MASHUP_WORDS - new Set(typed.filter(word => /^[\p{L}\p{M}\p{N}]{2,}$/u.test(word))).size;
+    let warning = '';
+    if (missing > 0) {
+        warning = `Add ${missing} more ${missing === 1 ? 'word' : 'words'} to play with only your own. Until then the word packs are used too.`;
+    } else if (missingSingles > 0 && mashupsInput.value !== 'off') {
+        warning = `Mash-ups need ${missingSingles} more single ${missingSingles === 1 ? 'word' : 'words'}, like Penguin. Until then there won't be any.`;
     }
+    const show = isHost && useCustomWordsOnly.checked && warning !== '';
+    customWordsWarning.classList.toggle('hidden', !show);
+    customWordsWarning.textContent = warning;
 }
 
 // Settings visibility helpers
 function setSettingsEditable(editable) {
-    const inputs = [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, customWordsInput, useCustomWordsOnly];
+    const inputs = [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, sabotageInput,
+        customWordsInput, useCustomWordsOnly, ...modePicker.querySelectorAll('input')];
     const buttons = [saveCustomWordsBtn, ...wordPackToggleBtns];
     
     inputs.forEach(input => {
@@ -1057,6 +1154,9 @@ function applySettingsFromServer(settings) {
     if (settings.throwStuff !== undefined) {
         throwStuffInput.value = settings.throwStuff ? 'on' : 'off';
     }
+    if (settings.mashups !== undefined) mashupsInput.value = settings.mashups;
+    if (settings.sabotage !== undefined) sabotageInput.value = settings.sabotage ? 'on' : 'off';
+    if (settings.mode !== undefined) showMode(settings.mode);
     
     for (const [buttons, values] of [[difficultyBtns, settings.difficulties], [categoryBtns, settings.categories]]) {
         if (values) buttons.forEach(btn => btn.classList.toggle('active', values.includes(btn.dataset.value)));
@@ -1972,12 +2072,13 @@ socket.on('itemThrown', (data) => {
 });
 
 function getCanvasCoordinates(e) {
-    const rect = drawingCanvas.getBoundingClientRect();
-    // The rect includes the border and any CSS transform; the drawable area does not
-    const transformX = rect.width / drawingCanvas.offsetWidth;
-    const transformY = rect.height / drawingCanvas.offsetHeight;
-    const x = ((e.clientX - rect.left) / transformX - drawingCanvas.clientLeft) * CANVAS_WIDTH / drawingCanvas.clientWidth;
-    const y = ((e.clientY - rect.top) / transformY - drawingCanvas.clientTop) * CANVAS_HEIGHT / drawingCanvas.clientHeight;
+    // Measured on the wrapper, which the canvas fills exactly: Wobble (sabotage.js) shakes the
+    // canvas itself. The rect includes the border and any CSS transform; the drawable area does not.
+    const rect = canvasWrapper.getBoundingClientRect();
+    const transformX = rect.width / canvasWrapper.offsetWidth;
+    const transformY = rect.height / canvasWrapper.offsetHeight;
+    const x = ((e.clientX - rect.left) / transformX - canvasWrapper.clientLeft) * CANVAS_WIDTH / canvasWrapper.clientWidth;
+    const y = ((e.clientY - rect.top) / transformY - canvasWrapper.clientTop) * CANVAS_HEIGHT / canvasWrapper.clientHeight;
     const tidy = value => Math.round(Math.min(Math.max(value, -4000), 4000) * 100) / 100;
     return { x: tidy(x), y: tidy(y) };
 }
@@ -2207,6 +2308,7 @@ function updateHostControls() {
     endGameBtn.classList.toggle('hidden', !isHost);
     newRoundBtn.classList.toggle('hidden', !isHost);
     if (backToLobbyBtn) backToLobbyBtn.classList.toggle('hidden', !isHost);
+    document.body.classList.toggle('is-host', isHost); // For .host-only
     updateBreakControls();
     setSettingsEditable(isHost);
     setPlayers(currentPlayers); // Kick buttons
@@ -2214,10 +2316,11 @@ function updateHostControls() {
 
 // The host can only start with enough players: say what is missing. Everyone else waits for the host.
 function updateStartState() {
-    const missing = 2 - currentPlayers.filter(p => !p.disconnected).length;
-    const reason = missing > 0 ? `Need ${missing} more ${missing === 1 ? 'player' : 'players'} to start` : '';
+    const minPlayers = currentMode && !isBetweenTurns ? currentMode.minPlayers : 2;
+    const missing = minPlayers - currentPlayers.filter(p => !p.disconnected).length;
+    const reason = missing > 0 ? `Need ${missing} more ${missing === 1 ? 'player' : 'players'} to start${minPlayers > 2 ? ` ${currentMode.name}` : ''}` : '';
     startGameBtn.disabled = missing > 0;
-    newRoundBtn.disabled = missing > 0;
+    newRoundBtn.disabled = currentPlayers.filter(p => !p.disconnected).length < 2;
     
     const host = currentPlayers.find(p => p.isHost);
     waitingMessage.textContent = reason && !isBetweenTurns ? 'Waiting for more players...'
@@ -2298,6 +2401,9 @@ function resetRoundState() {
     setThrowsLeft(null);
     ThrowLayer.clear();
     announcedThrowers.clear();
+    mashupBadge.classList.add('hidden');
+    Sabotage.clear();
+    Gallery.close();
 }
 
 // Timer. Runs towards a deadline, so throttled background tabs don't fall behind.
@@ -2332,6 +2438,7 @@ function updateTimerDisplay() {
     } else if (seconds === 10 || seconds === 5 || seconds === 3) {
         playSound('timerWarning');
     }
+    if (!isChoosing) Sabotage.setTimeLeft(seconds);
     if (!titleFlashInterval) updateTitle();
 }
 
@@ -2578,6 +2685,8 @@ socket.on('lobbyCreated', (data) => {
     lobbyIdDisplay.textContent = currentLobbyId;
     setDoodles(data.doodles);
     currentPlayers = data.players;
+    setModes(data.modes);
+    showTab(tabGame);
     clearInviteFromUrl();
     restoreHostSettings();
     showLobby();
@@ -2595,6 +2704,8 @@ socket.on('lobbyJoined', (data) => {
     lobbyIdDisplay.textContent = currentLobbyId;
     setDoodles(data.doodles);
     currentPlayers = data.players;
+    setModes(data.modes);
+    showTab(tabGame);
     clearInviteFromUrl();
     customWordsInput.value = '';
     customWordsInput.placeholder = CUSTOM_WORDS_PLACEHOLDER;
@@ -2691,15 +2802,19 @@ function showChoosingPhase(sketcherName, secondsLeft) {
 }
 
 socket.on('topicChoices', (data) => {
-    showTopicChoices(data.topics);
+    showTopicChoices(data.topics, data.mashups);
 });
 
-function showTopicChoices(topics) {
+function showTopicChoices(topics, mashups) {
     topicChoices.innerHTML = '';
     topics.forEach(topic => {
         const div = document.createElement('div');
         div.className = 'topic-choice';
         div.textContent = topic;
+        if (mashups.includes(topic)) {
+            div.classList.add('is-mashup'); // Shows a badge
+            div.setAttribute('aria-label', `${topic}, mash-up, 1.5 times the points`);
+        }
         div.addEventListener('click', () => {
             socket.emit('selectTopic', { topic: topic });
         });
@@ -2710,6 +2825,7 @@ function showTopicChoices(topics) {
 socket.on('topicSelected', (data) => {
     setDrawing([]);
     showDrawingPhase(data.topic, data.wordHint, data.drawTime);
+    mashupBadge.classList.toggle('hidden', !data.isMashup);
     setThrowsLeft(data.throwsLeft ?? null);
     if (data.autoPicked) addGameMessage(`Time's up! We picked "${data.topic}" for you`, 'warning');
 });
@@ -2770,6 +2886,7 @@ socket.on('correctGuess', (data) => {
         canGuess = false;
         if (unifiedInput) unifiedInput.placeholder = 'You guessed correctly! Chat only now.';
         showGuessedTopic(data.topic);
+        Sabotage.stopEffects(); // Fog is only for those still guessing
     }
 });
 
@@ -2790,6 +2907,7 @@ socket.on('roundEnded', (data) => {
     
     revealedTopic.textContent = topic;
     revealedTopic.classList.toggle('long', topic.length > 18);
+    revealedMashup.classList.toggle('hidden', !data.isMashup);
     showScoreRows(finalScoresList, data.scores, data.scores);
     showFinishedDrawing();
     showScreen(roundEndScreen);
@@ -2809,7 +2927,7 @@ function showFinishedDrawing() {
     finished.apply(lastReplayData);
     replayCtx.drawImage(finished.canvas, 0, 0, replayCanvas.width, replayCanvas.height);
     playReplayBtn.disabled = lastReplayData.length === 0;
-    updateClipButton();
+    updateClipButtons();
 }
 
 // 0 for first place; tied players share a rank
@@ -2886,6 +3004,7 @@ socket.on('rejoinSuccess', (data) => {
     if (data.avatarReset) showAvatarReset(data.avatarReset);
     
     clearInviteFromUrl();
+    setModes(data.modes);
     applySettingsFromServer(data.settings);
     if (data.customWords) customWordsInput.value = data.customWords.join('\n');
     
@@ -2913,7 +3032,7 @@ function applyRoundState(data) {
     showProgress(data);
     
     if (data.gameState === 'choosing') {
-        if (data.topicChoices) showTopicChoices(data.topicChoices);
+        if (data.topicChoices) showTopicChoices(data.topicChoices, data.mashups);
         showChoosingPhase(data.sketcherName, data.choiceTimeRemaining);
     } else {
         currentSketcherName = data.sketcherName;
@@ -2921,8 +3040,51 @@ function applyRoundState(data) {
         if (!canDraw) setDrawing(data.drawingData);
         showDrawingPhase(data.currentTopic, data.wordHint, data.drawTimeRemaining);
         setThrowsLeft(data.throwsLeft);
+        mashupBadge.classList.toggle('hidden', !data.isMashup);
+        Sabotage.setCard(data.sabotage);
+        if (data.sabotage.kind) Sabotage.show({ ...data.sabotage, artistName: data.sketcherName }, sabotageRole());
     }
 }
+
+// Sabotage: see sabotage.js
+document.getElementById('sabotageBtn').addEventListener('click', (e) => {
+    if (e.currentTarget.getAttribute('aria-disabled') === 'true') return;
+    socket.emit('playSabotage');
+});
+
+const sabotageRole = () => (isSketcher ? 'artist' : canGuess ? 'guesser' : 'watcher');
+
+socket.on('sabotageCard', (data) => {
+    Sabotage.setCard(data);
+    if (data.card && data.readyInMs === 0) addSystemChatMessage('🃏 You won a sabotage card. Use it before the turn ends!', 'system');
+});
+
+socket.on('sabotage', (data) => {
+    if (data.playerId === myPlayerId) Sabotage.setCard({ card: null, readyInMs: data.readyInMs });
+    addSystemChatMessage(`🃏 ${Sabotage.show(data, sabotageRole())}`, 'sabotage');
+    playSound('splat');
+    if (data.kind === 'swap' && canDraw) {
+        // A stroke under way keeps its colour, and any colour can be picked again
+        colorPicker.value = data.color;
+        const preset = [...colorButtons].find(btn => btn.dataset.color === data.color);
+        if (preset) updateActiveColorButton(preset);
+        shake(colorPicker);
+        updateBrushCursor();
+    }
+});
+
+// Gallery and awards: see gallery.js
+socket.on('gallery', Gallery.show);
+socket.on('galleryDrawing', Gallery.addDrawing);
+socket.on('voteCounted', (data) => {
+    Gallery.setVote(data.id);
+    playSound('reaction');
+});
+socket.on('galleryVoting', (data) => Gallery.setWaiting(data.waitingFor));
+socket.on('galleryAwards', (data) => {
+    Gallery.showAwards(data);
+    playSound('roundStart');
+});
 
 socket.on('rejoinFailed', (data) => {
     // Only worth mentioning if we were in the lobby when the connection dropped
@@ -3015,8 +3177,8 @@ socket.on('settingsChanged', (data) => {
     if (isHost) {
         // Word packs and custom words on the host's screen are ahead of the server; the numbers
         // may have been clamped
-        const { rounds, drawTime, maxHints, throwStuff } = data.settings;
-        applySettingsFromServer({ rounds, drawTime, maxHints, throwStuff });
+        const { mode, rounds, drawTime, maxHints, throwStuff, mashups, sabotage } = data.settings;
+        applySettingsFromServer({ mode, rounds, drawTime, maxHints, throwStuff, mashups, sabotage });
     } else {
         applySettingsFromServer(data.settings);
         addSystemChatMessage('Host updated game settings.', 'system');
@@ -3077,6 +3239,14 @@ socket.on('closeGuess', (data) => {
         unifiedInput.value = data.guess;
         if (document.activeElement === unifiedInput) unifiedInput.select();
     }
+});
+
+// One word of a mash-up, or a typo of one. Only we are told; the guess goes back in the box so the
+// other word can be added.
+socket.on('partialGuess', (data) => {
+    playSound('reaction');
+    addSystemChatMessage(data.isExact ? `🧩 "${data.guess}": You've got one of the words!` : `🧩 "${data.guess}" is close to one of the words!`, 'close-guess');
+    if (!unifiedInput.value) unifiedInput.value = data.isExact ? `${data.guess} ` : data.guess;
 });
 
 // Emoji reaction handling

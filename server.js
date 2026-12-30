@@ -3,7 +3,8 @@ const express = require('express');
 const http = require('http');
 const socketIo = require('socket.io');
 const path = require('path');
-const { wordPacks, wordAliases } = require('./word-packs');
+const { wordPacks, wordAliases, mashupWords } = require('./word-packs');
+const { Album, SHAPE_TYPES } = require('./album');
 
 const app = express();
 const server = http.createServer(app);
@@ -37,7 +38,6 @@ const MIN_WORD_LENGTH_FOR_CENSORING = 3;
 const MAX_NAME_LENGTH = 20;
 const MAX_DRAWING_ACTIONS = 50000; // Enough for a 300s round drawn non-stop
 const MAX_COORDINATE = 5000; // Strokes may run off the 800x600 canvas; clients clip them
-const SHAPE_TYPES = ['rectangle', 'circle', 'line', 'triangle', 'arrow', 'star'];
 
 // Avatars: one of these faces (the ids in public/ui-fx.js), or a doodle. A doodle is a list of
 // strokes, each [colour, brush, x1, y1, x2, y2, ...] in whole numbers, so 5 KB at the very most.
@@ -53,6 +53,19 @@ const THROW_ITEMS = ['tomato', 'rose', 'confetti'];
 const THROWS_PER_TURN = 10;
 const THROW_COOLDOWN_MS = 600;
 
+// Sabotage cards, won by guessing the word, for use against those still busy
+const SABOTAGE_MS = { wobble: 4000, swap: 1500, fog: 3000 }; // How long each one takes
+const SABOTAGE_CARDS = Object.keys(SABOTAGE_MS);
+const SABOTAGE_FREE_SECONDS = 10; // The end of a turn is left in peace
+// The palette in public/index.html without white, which would look like a broken pen
+const SWAP_COLORS = ['#000000', '#FF0000', '#FF6B00', '#FFFF00', '#00FF00', '#00FFFF', '#0000FF', '#9B59B6', '#FF69B4', '#8B4513', '#808080'];
+
+const MASHUP_SETTINGS = ['off', 'sometimes', 'always']; // Sometimes = one of the three choices
+const MASHUP_POINTS = 1.5;
+const MIN_MASHUP_WORDS = 3; // Single custom words needed when only those are used
+
+const MAX_TIED_WINNERS = 3; // Shown per award
+
 const DIFFICULTIES = ['easy', 'medium', 'hard'];
 const CATEGORIES = Object.keys(wordPacks);
 const DEFAULT_DIFFICULTIES = ['easy', 'medium'];
@@ -66,6 +79,28 @@ const MAX_SKIPPED_TURNS = 2; // Walk out on this many turns in a round and it co
 const secondsFromEnv = (name, fallback) => (Number(process.env[name]) > 0 ? Number(process.env[name]) : fallback);
 const CHOICE_SECONDS = secondsFromEnv('CHOICE_SECONDS', 15); // Then a word is picked for the sketcher
 const NEXT_TURN_SECONDS = secondsFromEnv('NEXT_TURN_SECONDS', 10); // Break between turns
+const VOTE_SECONDS = secondsFromEnv('VOTE_SECONDS', 60); // Favourite drawing, after the game
+const SABOTAGE_COOLDOWN_SECONDS = secondsFromEnv('SABOTAGE_COOLDOWN_SECONDS', 5); // After each effect
+
+// Game modes, in the order the lobby shows them. Players only see a picker once there are two.
+//   minPlayers   needed to start a game
+//   settings     the lobby settings that apply: keys of lobbySettings(), plus 'words' for the word
+//                packs and custom words. The lobby hides the others and applies() turns them off.
+const GAME_MODES = {
+    classic: {
+        name: 'Classic',
+        blurb: 'One draws, everyone else guesses',
+        minPlayers: 2,
+        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'words']
+    }
+};
+if (process.env.TEST_MODE) {
+    // For the tests only: Classic rules with other requirements
+    GAME_MODES.test = { name: 'Test mode', blurb: 'Not for players', minPlayers: 3, settings: ['rounds', 'drawTime', 'words'] };
+}
+const DEFAULT_MODE = 'classic';
+const publicModes = Object.entries(GAME_MODES).map(([id, mode]) => ({ id, ...mode }));
+const applies = (lobby, setting) => GAME_MODES[lobby.mode].settings.includes(setting);
 
 // Calculate Levenshtein distance for near-miss detection
 function levenshteinDistance(str1, str2) {
@@ -104,13 +139,27 @@ function normalizeAnswer(text) {
 
 const aliasesOf = topic => (Object.hasOwn(wordAliases, topic) ? wordAliases[topic] : []);
 
-// The topic plus any other names for it, normalized
-function acceptedAnswers(topic) {
-    return [...new Set([topic, ...aliasesOf(topic)].map(normalizeAnswer))];
+// A word plus any other names for it, normalized
+function acceptedNames(word) {
+    return [...new Set([word, ...aliasesOf(word)].map(normalizeAnswer))];
 }
 
-function isCorrectGuess(guess, topic) {
-    const accepted = acceptedAnswers(topic);
+// Everything that guesses and chat are checked against. parts are the two words of a mash-up.
+//   accepted     normalized answers
+//   plainWords   single words that give the topic away
+//   partNames    for a mash-up, the normalized names of each of its words
+function answerFor(topic, parts = null) {
+    const plainWords = (parts || [topic]).flatMap(word => [word, ...aliasesOf(word)]).flatMap(guessWords)
+        .filter(w => w.length >= MIN_WORD_LENGTH_FOR_CENSORING && !COMMON_WORDS.has(w));
+    if (!parts) return { accepted: acceptedNames(topic), plainWords, partNames: [] };
+    
+    const partNames = parts.map(acceptedNames);
+    const [first, second] = partNames;
+    const accepted = first.flatMap(a => second.flatMap(b => [a + b, b + a]));
+    return { accepted: [...new Set(accepted)], plainWords, partNames };
+}
+
+function isCorrectGuess(guess, { accepted }) {
     // The second form keeps a lone "a", for answers that are spelled out ("c a t")
     return accepted.includes(normalizeAnswer(guess)) || accepted.includes(guessWords(guess).join(''));
 }
@@ -137,35 +186,36 @@ function isNearMiss(text, answer) {
 }
 
 // A wrong guess that is a typo away from the answer, on its own or inside a sentence
-function isGuessTooClose(guess, topic) {
+function isGuessTooClose(guess, accepted) {
     const normalized = normalizeAnswer(guess);
     const words = guessWords(guess).filter(w => !ARTICLES.has(w));
-    return acceptedAnswers(topic).some(answer =>
+    return accepted.some(answer =>
         isNearMiss(normalized, answer) ||
         // Short words are a letter away from too many others to look for them in sentences
         (answer.length >= 5 && wordRuns(words, answer.length + 6).some(run => isNearMiss(run.text, answer))));
 }
 
 // Check if a wrong guess spells out the whole answer, e.g. "is it a cat"
-function containsAnswer(guess, topic) {
+function containsAnswer(guess, accepted) {
     const words = guessWords(guess);
     const withoutArticles = words.filter(w => !ARTICLES.has(w));
-    return acceptedAnswers(topic).some(answer =>
+    return accepted.some(answer =>
         [words, withoutArticles].some(list => wordRuns(list, answer.length).some(run => run.text === answer)));
 }
 
 // Too common to give a topic like "Beauty and the Beast" away on their own
 const COMMON_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'into', 'out', 'off', 'you', 'your', 'are', 'all', 'its']);
 
+// How many words of a mash-up a guess contains
+const partsIn = (guess, { partNames }) => partNames.filter(names => containsAnswer(guess, names)).length;
+
 // Mask the answer in chat sent by someone who already knows it. Whole tokens are masked so
 // the surrounding letters don't give the word away.
-function maskAnswer(message, topic) {
-    const accepted = acceptedAnswers(topic);
-    const answerWords = [topic, ...aliasesOf(topic)].flatMap(guessWords)
-        .filter(w => w.length >= MIN_WORD_LENGTH_FOR_CENSORING && !COMMON_WORDS.has(w));
+function maskAnswer(message, answer) {
+    const accepted = [...answer.accepted, ...answer.partNames.flat()];
     const plain = (message.match(/\S+/g) || []).map(token => guessWords(token).join(''));
     
-    const leaks = plain.map(text => answerWords.some(w => text.includes(w)));
+    const leaks = plain.map(text => answer.plainWords.some(w => text.includes(w)));
     // Runs of tokens that make up the answer, with or without articles in between
     for (const skipArticles of [false, true]) {
         const kept = plain.map((text, index) => ({ text, index }))
@@ -202,14 +252,58 @@ function wordPool(lobby) {
     return [...packWords, ...lobby.customWords];
 }
 
-// Pick words that have not been offered in this game; start over once the pool runs out
+// Lists of single words to combine. A mash-up takes its words from two of them, if there are two.
+function mashupPools(lobby) {
+    if (lobby.useCustomWordsOnly) {
+        const single = lobby.customWords.filter(word => /^[\p{L}\p{M}\p{N}]{2,}$/u.test(word) && !ARTICLES.has(normalizeAnswer(word)));
+        return single.length >= MIN_MASHUP_WORDS ? [single] : [];
+    }
+    const selected = Object.keys(mashupWords).filter(category => lobby.selectedCategories.includes(category));
+    return (selected.length > 0 ? selected : Object.keys(mashupWords)).map(category => mashupWords[category]);
+}
+
+const randomItem = items => items[crypto.randomInt(items.length)];
+
+// Up to count mash-ups ([word, word]) that are new in this game and share no words. Small pools of
+// custom words run out: then the first rule goes, then the second.
+function pickMashups(lobby, count) {
+    const pools = mashupPools(lobby);
+    const picked = [];
+    if (pools.length === 0) return picked;
+    
+    const ordinary = new Set(wordPool(lobby).map(normalizeAnswer));
+    const keyOf = pair => `mashup:${pair.map(normalizeAnswer).sort().join('+')}`;
+    for (let attempt = 0; picked.length < count && attempt < 600; attempt++) {
+        const [poolA, poolB] = pools.length > 1 ? shuffle([...pools]) : [pools[0], pools[0]];
+        const pair = [randomItem(poolA), randomItem(poolB)];
+        const [a, b] = pair.map(normalizeAnswer);
+        if (a.includes(b) || b.includes(a)) continue; // "Cake Pancake"
+        if (ordinary.has(a + b) || ordinary.has(b + a)) continue; // "Cheese Cake" is a topic of its own
+        if (picked.some(other => keyOf(other) === keyOf(pair))) continue;
+        if (attempt < 400 && picked.some(other => other.some(word => pair.includes(word)))) continue;
+        if (attempt < 200 && lobby.usedWords.has(keyOf(pair))) continue;
+        picked.push(pair);
+    }
+    picked.forEach(pair => lobby.usedWords.add(keyOf(pair)));
+    return picked;
+}
+
+// The sketcher's choices. lobby.mashups remembers the words of those that are mash-ups.
 function pickTopics(lobby) {
+    const setting = applies(lobby, 'mashups') ? lobby.mashupSetting : 'off';
+    const pairs = pickMashups(lobby, { off: 0, sometimes: 1, always: TOPIC_CHOICE_COUNT }[setting]);
+    lobby.mashups = new Map(pairs.map(pair => [pair.join(' '), pair]));
+    return [...pickWords(lobby, TOPIC_CHOICE_COUNT - pairs.length), ...lobby.mashups.keys()];
+}
+
+// Pick words that have not been offered in this game; start over once the pool runs out
+function pickWords(lobby, count) {
     const unique = new Map(wordPool(lobby).map(word => [normalizeAnswer(word), word]));
     const keys = shuffle([...unique.keys()]);
-    let picked = keys.filter(key => !lobby.usedWords.has(key)).slice(0, TOPIC_CHOICE_COUNT);
-    if (picked.length < TOPIC_CHOICE_COUNT) {
-        lobby.usedWords.clear();
-        picked = [...picked, ...keys.filter(key => !picked.includes(key))].slice(0, TOPIC_CHOICE_COUNT);
+    let picked = keys.filter(key => !lobby.usedWords.has(key)).slice(0, count);
+    if (picked.length < count) {
+        keys.forEach(key => lobby.usedWords.delete(key));
+        picked = [...picked, ...keys.filter(key => !picked.includes(key))].slice(0, count);
     }
     picked.forEach(key => lobby.usedWords.add(key));
     return picked.map(key => unique.get(key));
@@ -226,15 +320,35 @@ function createLobby(lobbyId, hostId) {
         gameActive: false, // True from the first turn until the game ends or returns to the lobby
         currentSketcherId: null,
         sketcherName: '', // Kept for the end of the turn, in case they leave
+        artist: null, // The sketcher's player object, which outlives their stay
         currentTopic: null,
+        answer: null, // What guesses are checked against: see answerFor()
         topicChoices: [],
+        mashups: new Map(), // Choices that are mash-ups -> their two words
         usedWords: new Set(), // Normalized words already offered in this game
         drawingData: [],
         undoneActions: [], // Groups of actions the sketcher can redo, latest last
         guesses: [],
         turnStartTime: null,
         lastTurnEnd: null, // Last roundEnded payload, for players who rejoin between rounds
+        // Sabotage
+        sabotageActive: null, // { kind, playerName, color, endsAt }
+        sabotageReadyAt: 0, // When the next card may be played
+        // Gallery and awards. Everything about players is kept by player object: it survives a
+        // rejoin, and leaving.
+        album: new Album(),
+        galleryPhase: null, // voting, then awards, once the game is over
+        votes: new Map(), // Player -> drawing id
+        voteTimer: null,
+        voteDeadline: 0,
+        awards: [],
+        fastestGuesses: [], // { player, timeTaken, word }; several only if tied
+        nearMisses: new Map(), // Player -> how many
+        nearMissesSeen: new Set(), // This turn: the same typo counts once
+        wrongGuesses: new Map(), // Player -> their funniest { guess, word, score }
+        wrongGuessCount: 0, // This turn
         // Game settings
+        mode: DEFAULT_MODE,
         totalRounds: DEFAULT_ROUNDS, // In one round every player draws once
         currentRound: 0,
         turnInRound: 0,
@@ -250,6 +364,8 @@ function createLobby(lobbyId, hostId) {
         revealedIndices: [], // Indices of revealed letters
         maxHints: 3, // Maximum hints per round (0 = no hints)
         throwStuff: true, // Whether guessers may throw things at the drawing
+        mashupSetting: 'off',
+        sabotage: false, // Whether a correct guess earns a sabotage card
         customWords: [], // Custom words added by host
         useCustomWordsOnly: false, // Whether to use only custom words
         // Word pack settings
@@ -314,6 +430,7 @@ function addPlayer(lobby, socket, name, requestedAvatar) {
         doodle: doodle,
         avatarResetUnseen: false, // The host reset the doodle while this player was away
         throwsLeft: 0,
+        sabotageCard: null,
         score: 0,
         hasGuessed: false,
         hasDrawn: false, // This round. The player object survives a rejoin, so this does too
@@ -341,10 +458,13 @@ function connectedPlayers(lobby) {
 
 function lobbySettings(lobby) {
     return {
+        mode: lobby.mode,
         rounds: lobby.totalRounds,
         drawTime: lobby.drawTime,
         maxHints: lobby.maxHints,
         throwStuff: lobby.throwStuff,
+        mashups: lobby.mashupSetting,
+        sabotage: lobby.sabotage,
         difficulties: lobby.selectedDifficulties,
         categories: lobby.selectedCategories,
         customWordsCount: lobby.customWords.length,
@@ -353,6 +473,9 @@ function lobbySettings(lobby) {
 }
 
 function applyGameSettings(lobby, data) {
+    if (typeof data.mode === 'string' && Object.hasOwn(GAME_MODES, data.mode)) {
+        lobby.mode = data.mode;
+    }
     if (Number.isInteger(data.rounds)) {
         lobby.totalRounds = Math.min(Math.max(data.rounds, 1), MAX_ROUNDS);
     }
@@ -365,6 +488,12 @@ function applyGameSettings(lobby, data) {
     if (typeof data.throwStuff === 'boolean') {
         lobby.throwStuff = data.throwStuff;
     }
+    if (MASHUP_SETTINGS.includes(data.mashups)) {
+        lobby.mashupSetting = data.mashups;
+    }
+    if (typeof data.sabotage === 'boolean') {
+        lobby.sabotage = data.sabotage;
+    }
 }
 
 function isTurnActive(lobby) {
@@ -376,6 +505,7 @@ function clearTurnTimers(lobby) {
     clearInterval(lobby.hintTimer);
     clearTimeout(lobby.choiceTimer);
     clearTimeout(lobby.nextTurnTimer);
+    clearTimeout(lobby.voteTimer);
     lobby.turnTimer = null;
     lobby.hintTimer = null;
     lobby.choiceTimer = null;
@@ -438,7 +568,9 @@ function startTurn(lobby) {
     lobby.gameState = 'choosing';
     lobby.currentSketcherId = sketcher.id;
     lobby.sketcherName = sketcher.name;
+    lobby.artist = sketcher;
     lobby.currentTopic = null;
+    lobby.answer = null;
     lobby.topicChoices = pickTopics(lobby);
     lobby.nextTurnPaused = false;
     lobby.drawingData = [];
@@ -448,6 +580,9 @@ function startTurn(lobby) {
     lobby.revealedIndices = [];
     lobby.currentHint = '';
     lobby.lastGuessTime.clear();
+    lobby.nearMissesSeen.clear();
+    lobby.wrongGuessCount = 0;
+    clearSabotage(lobby);
     lobby.players.forEach(player => {
         player.hasGuessed = false;
         player.throwsLeft = THROWS_PER_TURN;
@@ -471,15 +606,20 @@ function startTurn(lobby) {
     
     // Send topic choices only to sketcher
     io.to(lobby.currentSketcherId).emit('topicChoices', {
-        topics: lobby.topicChoices
+        topics: lobby.topicChoices,
+        mashups: [...lobby.mashups.keys()]
     });
 }
+
+const isMashupTurn = lobby => lobby.mashups.has(lobby.currentTopic);
+const canThrowThings = lobby => lobby.throwStuff && applies(lobby, 'throwStuff');
 
 // The word is chosen, by the sketcher or for them: start the clock
 function beginDrawing(lobby, topic, autoPicked = false) {
     clearTurnTimers(lobby);
     lobby.players.get(lobby.currentSketcherId).hasDrawn = true;
     lobby.currentTopic = topic;
+    lobby.answer = answerFor(topic, lobby.mashups.get(topic));
     lobby.gameState = 'drawing';
     lobby.turnStartTime = Date.now();
     lobby.currentHint = generateHint(topic, []);
@@ -487,11 +627,12 @@ function beginDrawing(lobby, topic, autoPicked = false) {
     const payload = {
         gameState: lobby.gameState,
         wordHint: lobby.currentHint,
+        isMashup: isMashupTurn(lobby),
         drawTime: lobby.drawTime
     };
     io.to(lobby.id).except(lobby.currentSketcherId).emit('topicSelected', {
         ...payload,
-        throwsLeft: lobby.throwStuff ? THROWS_PER_TURN : null
+        throwsLeft: canThrowThings(lobby) ? THROWS_PER_TURN : null
     });
     io.to(lobby.currentSketcherId).emit('topicSelected', { ...payload, topic, autoPicked });
     
@@ -563,10 +704,11 @@ function drawTimeRemaining(lobby) {
 // Performance: Also sends authoritative timer ticks to clients
 function startHintTimer(lobby) {
     const totalTime = lobby.drawTime;
+    const maxHints = applies(lobby, 'maxHints') ? lobby.maxHints : 0;
     const hintTimes = []; // Elapsed seconds at which to reveal a letter, latest first
-    if (lobby.maxHints >= 1) hintTimes.push(totalTime * 0.67);
-    if (lobby.maxHints >= 2 && totalTime >= 45) hintTimes.push(totalTime * 0.5);
-    if (lobby.maxHints >= 3 && totalTime >= 60) hintTimes.push(totalTime * 0.33);
+    if (maxHints >= 1) hintTimes.push(totalTime * 0.67);
+    if (maxHints >= 2 && totalTime >= 45) hintTimes.push(totalTime * 0.5);
+    if (maxHints >= 3 && totalTime >= 60) hintTimes.push(totalTime * 0.33);
     
     let lastTickTime = Date.now();
     lobby.hintTimer = setInterval(() => {
@@ -585,6 +727,9 @@ function startHintTimer(lobby) {
     }, 1000);
 }
 
+// What correct guesses are multiplied by, for the guesser and the sketcher
+const pointsFactor = lobby => (isMashupTurn(lobby) ? MASHUP_POINTS : 1);
+
 function calculatePoints(position, timeTaken) {
     // Guessers: first place gets more points
     const basePoints = Math.max(100 - (position * 20), 10);
@@ -602,12 +747,25 @@ function endTurn(lobby, forceEnd = false) {
     // Award points to sketcher based on how many people guessed
     const sketcher = lobby.players.get(lobby.currentSketcherId);
     if (sketcher) {
-        sketcher.score += lobby.guesses.length * 25;
+        sketcher.score += Math.round(lobby.guesses.length * 25 * pointsFactor(lobby));
     }
+    
+    if (lobby.gameState === 'drawing') {
+        lobby.album.add(lobby.drawingData, {
+            word: lobby.currentTopic,
+            isMashup: isMashupTurn(lobby),
+            artist: lobby.artist,
+            solved: lobby.guesses.length > 0,
+            wrongGuesses: lobby.wrongGuessCount,
+            ranOut: drawTimeRemaining(lobby) < 1
+        });
+    }
+    clearSabotage(lobby);
     
     lobby.gameState = 'finished';
     lobby.lastTurnEnd = {
         topic: lobby.currentTopic,
+        isMashup: isMashupTurn(lobby),
         sketcherName: lobby.sketcherName,
         guesses: lobby.guesses,
         ...roundProgress(lobby),
@@ -623,7 +781,208 @@ function publishTurnEnd(lobby, gameEnded) {
         .map(p => ({ id: p.id, name: p.name, avatar: p.avatar, score: p.score }))
         .sort((a, b) => b.score - a.score);
     io.to(lobby.id).emit('roundEnded', lobby.lastTurnEnd);
+    if (gameEnded) openGallery(lobby);
     updateNextTurnTimer(lobby);
+}
+
+// Sabotage. A correct guess earns a card for the rest of the turn. Effects are only ever shown:
+// nothing here touches the drawing.
+function clearSabotage(lobby) {
+    lobby.sabotageActive = null;
+    lobby.sabotageReadyAt = 0;
+    lobby.players.forEach(player => {
+        player.sabotageCard = null;
+    });
+}
+
+const canSabotage = lobby => lobby.gameState === 'drawing' && lobby.sabotage && applies(lobby, 'sabotage') &&
+    drawTimeRemaining(lobby) > SABOTAGE_FREE_SECONDS;
+
+// A turn is over once nobody is left to guess, so while it lasts every card has a victim
+function giveSabotageCard(lobby, player) {
+    if (!canSabotage(lobby)) return;
+    player.sabotageCard = randomItem(SABOTAGE_CARDS);
+    sendSabotageCard(lobby, player);
+}
+
+const sabotageWait = lobby => Math.max(0, lobby.sabotageReadyAt - Date.now());
+
+function sendSabotageCard(lobby, player) {
+    io.to(player.id).emit('sabotageCard', { card: player.sabotageCard, readyInMs: sabotageWait(lobby) });
+}
+
+function playSabotageCard(lobby, player) {
+    if (!player.sabotageCard || !player.hasGuessed || !canSabotage(lobby)) return;
+    if (sabotageWait(lobby) > 0) {
+        sendSabotageCard(lobby, player); // Someone else was first: the card stays
+        return;
+    }
+    const kind = player.sabotageCard;
+    const lastColor = lobby.drawingData.length > 0 ? lobby.drawingData[lobby.drawingData.length - 1].color : '#000000';
+    player.sabotageCard = null;
+    lobby.sabotageActive = {
+        kind,
+        playerName: player.name,
+        color: kind === 'swap' ? randomItem(SWAP_COLORS.filter(color => color !== String(lastColor).toUpperCase())) : null,
+        endsAt: Date.now() + SABOTAGE_MS[kind]
+    };
+    lobby.sabotageReadyAt = lobby.sabotageActive.endsAt + SABOTAGE_COOLDOWN_SECONDS * 1000;
+    io.to(lobby.id).emit('sabotage', { ...sabotageStatus(lobby), playerId: player.id, artistName: lobby.sketcherName });
+}
+
+// The effect under way, if any, and the time until the next one
+function sabotageStatus(lobby) {
+    const active = lobby.sabotageActive;
+    const lastsMs = active ? Math.max(0, active.endsAt - Date.now()) : 0;
+    return {
+        kind: lastsMs > 0 ? active.kind : null,
+        color: lastsMs > 0 ? active.color : null,
+        playerName: lastsMs > 0 ? active.playerName : null,
+        lastsMs,
+        readyInMs: sabotageWait(lobby)
+    };
+}
+
+// Gallery and awards, once the game is over
+function clearGallery(lobby) {
+    clearTimeout(lobby.voteTimer);
+    lobby.galleryPhase = null;
+    lobby.album.clear();
+    lobby.votes.clear();
+    lobby.awards = [];
+    lobby.fastestGuesses = [];
+    lobby.nearMisses.clear();
+    lobby.wrongGuesses.clear();
+}
+
+// Players with something to vote for who haven't. Someone who dropped may be back in a moment, so
+// they count until they are removed; the time limit keeps that short.
+function waitingToVote(lobby) {
+    return Array.from(lobby.players.values())
+        .filter(player => !lobby.votes.has(player) && lobby.album.drawings.some(drawing => drawing.artist !== player));
+}
+
+function openGallery(lobby) {
+    lobby.votes.clear();
+    lobby.galleryPhase = 'voting';
+    if (waitingToVote(lobby).length === 0) {
+        lobby.galleryPhase = 'awards';
+        lobby.awards = chooseAwards(lobby);
+    } else {
+        lobby.voteDeadline = Date.now() + VOTE_SECONDS * 1000;
+        lobby.voteTimer = setTimeout(() => finishVoting(lobby), VOTE_SECONDS * 1000);
+    }
+    connectedPlayers(lobby).forEach(player => sendGallery(lobby, player));
+}
+
+// Everything but the drawings themselves: those are sent one at a time, when asked for
+function sendGallery(lobby, player) {
+    io.to(player.id).emit('gallery', {
+        phase: lobby.galleryPhase,
+        secondsLeft: Math.max(0, (lobby.voteDeadline - Date.now()) / 1000),
+        waitingFor: waitingToVote(lobby).length,
+        vote: lobby.votes.get(player) || null,
+        drawings: lobby.album.drawings.map(({ id, word, isMashup, artist }) => ({
+            id, word, isMashup, artist: artist.name, avatar: artist.avatar, isMine: artist === player
+        })),
+        ...awardsPayload(lobby)
+    });
+}
+
+function voteCounts(lobby) {
+    const counts = {};
+    for (const id of lobby.votes.values()) counts[id] = (counts[id] || 0) + 1;
+    return counts;
+}
+
+// Votes stay secret until everyone's are in
+function awardsPayload(lobby) {
+    return lobby.galleryPhase === 'awards' ? { awards: lobby.awards, votes: voteCounts(lobby) } : { awards: [], votes: {} };
+}
+
+function finishVoting(lobby) {
+    clearTimeout(lobby.voteTimer);
+    lobby.galleryPhase = 'awards';
+    lobby.awards = chooseAwards(lobby);
+    io.to(lobby.id).emit('galleryAwards', awardsPayload(lobby));
+}
+
+// After a vote or a departure
+function updateVoting(lobby) {
+    if (lobby.galleryPhase !== 'voting') return;
+    const waitingFor = waitingToVote(lobby).length;
+    if (waitingFor === 0) finishVoting(lobby);
+    else io.to(lobby.id).emit('galleryVoting', { waitingFor });
+}
+
+// The entries with the highest score; none if nobody scored
+function topScorers(entries, scoreOf) {
+    const top = Math.max(0, ...entries.map(scoreOf));
+    return top > 0 ? entries.filter(entry => scoreOf(entry) === top) : [];
+}
+
+function chooseAwards(lobby) {
+    const { drawings } = lobby.album;
+    const counts = voteCounts(lobby);
+    const award = (id, winners) => ({
+        id,
+        winners: winners.slice(0, MAX_TIED_WINNERS).map(({ player, ...details }) => ({
+            name: player.name, avatar: player.avatar, playerId: player.id, ...details
+        })),
+        more: Math.max(0, winners.length - MAX_TIED_WINNERS)
+    });
+    const ofDrawing = drawing => ({ player: drawing.artist, drawingId: drawing.id, word: drawing.word });
+    
+    // A turn cut short is no failure, unless someone had a go
+    const unsolved = drawings.filter(drawing => !drawing.solved && (drawing.ranOut || drawing.wrongGuesses > 0));
+    const wrongGuesses = Array.from(lobby.wrongGuesses, ([player, best]) => ({ player, ...best }));
+    return [
+        award('picasso', topScorers(drawings, d => counts[d.id] || 0).map(d => ({ ...ofDrawing(d), votes: counts[d.id] }))),
+        award('speed', lobby.fastestGuesses),
+        award('close', topScorers(Array.from(lobby.nearMisses, ([player, count]) => ({ player, count })), entry => entry.count)),
+        award('nobody', topScorers(unsolved, d => d.wrongGuesses + 1).map(ofDrawing)),
+        award('wrong', topScorers(wrongGuesses, entry => entry.score).slice(0, 1).map(({ score, ...entry }) => entry))
+    ].filter(({ winners }) => winners.length > 0);
+}
+
+function noteCorrectGuess(lobby, player, timeTaken) {
+    const [fastest] = lobby.fastestGuesses;
+    if (fastest && (fastest.timeTaken < timeTaken || (fastest.timeTaken === timeTaken && fastest.player === player))) return;
+    if (fastest && fastest.timeTaken > timeTaken) lobby.fastestGuesses = [];
+    lobby.fastestGuesses.push({ player, timeTaken, word: lobby.currentTopic });
+}
+
+function noteNearMiss(lobby, player, guess) {
+    lobby.wrongGuessCount++;
+    const key = `${player.rejoinToken} ${normalizeAnswer(guess)}`;
+    if (lobby.nearMissesSeen.has(key)) return;
+    lobby.nearMissesSeen.add(key);
+    lobby.nearMisses.set(player, (lobby.nearMisses.get(player) || 0) + 1);
+}
+
+function noteWrongGuess(lobby, player, guess) {
+    lobby.wrongGuessCount++;
+    const score = funniness(guess);
+    const best = lobby.wrongGuesses.get(player);
+    if (score > (best ? best.score : 0)) lobby.wrongGuesses.set(player, { guess, word: lobby.currentTopic, score });
+}
+
+// Words that give away that a "guess" is really chat
+const CHATTER = new Set(`hi hello hey yo lol lmao rofl haha idk wtf omg bruh bro brb afk gg pls please yes yeah no nope ok okay what why
+    how who where when help hurry wait nice good bad great cool draw drawing guess guessing word hint letter letters this that these
+    it its is are was am i im me my you your youre u he she they we us can cant dont do does did not know time come go going`.split(/\s+/));
+const KNOWN_TOPICS = new Set(Object.values(wordPacks).flatMap(Object.values).flat().map(normalizeAnswer));
+
+// How funny a wrong guess is likely to look next to the word: longer and more specific is funnier.
+// 0 for chat, links and keyboard mashing.
+function funniness(guess) {
+    const words = guessWords(guess);
+    const letters = words.join('');
+    if (letters.length < 3 || guess.length > 60 || !/\p{L}/u.test(letters)) return 0;
+    if (words.some(word => CHATTER.has(word)) || /[/@\\]|\w\.\w/.test(guess)) return 0;
+    if (/(.)\1{3}/u.test(letters) || /[bcdfghjklmnpqrstvwxz]{6}/.test(letters)) return 0;
+    if (/^[a-z]+$/.test(letters) && !/[aeiouy]/.test(letters)) return 0;
+    return Math.min(words.length, 4) * 3 + Math.min(letters.length, 20) / 4 + (KNOWN_TOPICS.has(normalizeAnswer(guess)) ? 3 : 0);
 }
 
 // End the whole game now, whether a turn is running or we are between turns
@@ -702,6 +1061,7 @@ function settleAfterDeparture(lobby, player) {
         endTurnIfAllGuessed(lobby);
     }
     updateNextTurnTimer(lobby);
+    updateVoting(lobby);
 }
 
 // Remove a player for good (left, kicked, or did not reconnect in time)
@@ -730,6 +1090,7 @@ function removePlayer(lobby, playerId, event = 'playerLeft') {
     if (lobby.hostId === playerId) {
         transferHost(lobby);
     }
+    if (event === 'playerKicked') lobby.wrongGuesses.delete(player); // Perhaps the very reason
     io.to(lobby.id).emit(event, {
         playerName: player.name,
         players: publicPlayers(lobby),
@@ -869,6 +1230,7 @@ io.on('connection', (socket) => {
         socket.emit('lobbyCreated', {
             lobbyId: lobbyId,
             rejoinToken: player.rejoinToken,
+            modes: publicModes,
             doodles: lobbyDoodles(lobby),
             players: publicPlayers(lobby)
         });
@@ -902,6 +1264,7 @@ io.on('connection', (socket) => {
         socket.emit('lobbyJoined', {
             lobbyId: lobby.id,
             rejoinToken: player.rejoinToken,
+            modes: publicModes,
             doodles: lobbyDoodles(lobby),
             players: publicPlayers(lobby),
             settings: lobbySettings(lobby)
@@ -915,14 +1278,16 @@ io.on('connection', (socket) => {
         const lobby = hostedLobby('start the game');
         if (!lobby || isTurnActive(lobby)) return;
         
-        if (connectedPlayers(lobby).length < 2) {
-            socket.emit('error', { message: 'Need at least 2 players to start' });
+        if (!lobby.gameActive) applyGameSettings(lobby, data);
+        const minPlayers = lobby.gameActive ? 2 : GAME_MODES[lobby.mode].minPlayers;
+        if (connectedPlayers(lobby).length < minPlayers) {
+            socket.emit('error', { message: `Need at least ${minPlayers} players to start` });
             return;
         }
         
         // First turn of a new game
         if (!lobby.gameActive) {
-            applyGameSettings(lobby, data);
+            clearGallery(lobby);
             lobby.currentRound = 0;
             lobby.usedWords.clear();
             lobby.players.forEach(player => {
@@ -969,10 +1334,13 @@ io.on('connection', (socket) => {
         lobby.gameState = 'waiting';
         lobby.gameActive = false;
         lobby.currentTopic = null;
+        lobby.answer = null;
         lobby.currentHint = '';
         lobby.drawingData = [];
         lobby.undoneActions = [];
         lobby.lastTurnEnd = null;
+        clearSabotage(lobby);
+        clearGallery(lobby);
         
         io.to(lobby.id).emit('returnedToLobby');
     });
@@ -1044,13 +1412,16 @@ io.on('connection', (socket) => {
             hasGuessed: player.hasGuessed,
             choiceTimeRemaining: Math.max(0, (lobby.choiceDeadline - Date.now()) / 1000),
             topicChoices: isSketcher && lobby.gameState === 'choosing' ? lobby.topicChoices : null,
+            mashups: isSketcher && lobby.gameState === 'choosing' ? [...lobby.mashups.keys()] : [],
+            isMashup: isMashupTurn(lobby),
             currentTopic: isSketcher || player.hasGuessed ? lobby.currentTopic : null,
             wordHint: lobby.currentHint,
             difficulties: lobby.selectedDifficulties,
             categories: lobby.selectedCategories,
             drawingData: lobby.drawingData,
             drawTimeRemaining: drawTimeRemaining(lobby),
-            throwsLeft: lobby.throwStuff && !isSketcher ? player.throwsLeft : null
+            throwsLeft: canThrowThings(lobby) && !isSketcher ? player.throwsLeft : null,
+            sabotage: { card: player.sabotageCard, ...sabotageStatus(lobby) }
         };
     };
     
@@ -1083,11 +1454,13 @@ io.on('connection', (socket) => {
         }
         lobby.lastGuessTime.set(socket.id, now);
         
-        if (isCorrectGuess(guess, lobby.currentTopic)) {
+        const { answer } = lobby;
+        if (isCorrectGuess(guess, answer)) {
             player.hasGuessed = true;
             const timeTaken = now - lobby.turnStartTime;
-            const points = calculatePoints(lobby.guesses.length, timeTaken);
+            const points = Math.round(calculatePoints(lobby.guesses.length, timeTaken) * pointsFactor(lobby));
             player.score += points;
+            noteCorrectGuess(lobby, player, timeTaken);
             
             lobby.guesses.push({
                 playerId: socket.id,
@@ -1108,18 +1481,29 @@ io.on('connection', (socket) => {
             socket.broadcast.to(lobby.id).emit('correctGuess', payload);
             
             endTurnIfAllGuessed(lobby);
+            giveSabotageCard(lobby, player);
             return;
         }
         
         // A near miss stays between the server and the guesser: seeing it would help the others
-        if (isGuessTooClose(guess, lobby.currentTopic)) {
+        const isPart = answer.partNames.flat().includes(normalizeAnswer(guess));
+        if (!isPart && isGuessTooClose(guess, answer.accepted)) {
+            noteNearMiss(lobby, player, guess);
             socket.emit('closeGuess', { guess: guess });
+            return;
+        }
+        const parts = partsIn(guess, answer);
+        if (parts === 0 && isGuessTooClose(guess, answer.partNames.flat())) {
+            noteNearMiss(lobby, player, guess);
+            socket.emit('partialGuess', { guess: guess, isExact: false });
             return;
         }
         
         // Wrong guess: show it in chat. If it spells out the answer, players who are still
         // guessing must not see it.
-        const isSpoiler = containsAnswer(guess, lobby.currentTopic);
+        const isSpoiler = parts > 0 || containsAnswer(guess, answer.accepted);
+        if (isSpoiler) noteNearMiss(lobby, player, guess);
+        else noteWrongGuess(lobby, player, guess);
         for (const [playerId, p] of lobby.players) {
             if (isSpoiler && !p.hasGuessed && playerId !== socket.id && playerId !== lobby.currentSketcherId) continue;
             io.to(playerId).emit('guessAttempt', {
@@ -1129,7 +1513,8 @@ io.on('connection', (socket) => {
             });
         }
         
-        if (isSpoiler) socket.emit('closeGuess', { guess: guess });
+        if (parts === 1) socket.emit('partialGuess', { guess: guess, isExact: true });
+        else if (isSpoiler) socket.emit('closeGuess', { guess: guess });
     };
     
     on('guess', (data) => handleGuess(data.guess));
@@ -1256,7 +1641,7 @@ io.on('connection', (socket) => {
                 return;
             }
             // Players who know the word must not reveal it to those still guessing
-            message = maskAnswer(message, lobby.currentTopic);
+            message = maskAnswer(message, lobby.answer);
         }
         
         io.to(lobby.id).emit('chatMessage', {
@@ -1294,7 +1679,7 @@ io.on('connection', (socket) => {
     on('throwItem', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
         const player = lobby && lobby.players.get(socket.id);
-        if (!player || !lobby.throwStuff) return;
+        if (!player || !canThrowThings(lobby)) return;
         if (lobby.gameState !== 'drawing' || lobby.currentSketcherId === socket.id) return;
         
         if (!THROW_ITEMS.includes(data.item)) return;
@@ -1315,6 +1700,40 @@ io.on('connection', (socket) => {
         };
         socket.broadcast.to(lobby.id).emit('itemThrown', payload);
         socket.emit('itemThrown', { ...payload, throwsLeft: player.throwsLeft });
+    });
+    
+    // Use the sabotage card. The server knows which one it is.
+    on('playSabotage', () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        if (player) playSabotageCard(lobby, player);
+    });
+    
+    // One drawing for the gallery
+    on('requestDrawing', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const drawing = lobby && lobby.galleryPhase && lobby.album.find(data.id);
+        if (drawing) socket.emit('galleryDrawing', { id: drawing.id, data: drawing.data });
+    });
+    
+    // Vote for a favourite drawing. It can be changed until voting is over.
+    on('voteDrawing', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        const drawing = player && lobby.galleryPhase === 'voting' && lobby.album.find(data.id);
+        if (!drawing || drawing.artist === player) return;
+        
+        lobby.votes.set(player, drawing.id);
+        socket.emit('voteCounted', { id: drawing.id });
+        updateVoting(lobby);
+    });
+    
+    // Hide the best wrong guess, if it is best forgotten (host only)
+    on('hideWrongGuess', () => {
+        const lobby = hostedLobby('hide awards');
+        if (!lobby || lobby.galleryPhase !== 'awards') return;
+        lobby.awards = lobby.awards.filter(award => award.id !== 'wrong');
+        io.to(lobby.id).emit('galleryAwards', awardsPayload(lobby));
     });
     
     // Leave lobby
@@ -1383,6 +1802,7 @@ io.on('connection', (socket) => {
         socket.emit('rejoinSuccess', {
             lobbyId: lobby.id,
             rejoinToken: player.rejoinToken,
+            modes: publicModes,
             isHost: isHost,
             doodles: lobbyDoodles(lobby),
             avatarReset: player.avatarResetUnseen ? player.avatar : null,
@@ -1393,6 +1813,7 @@ io.on('connection', (socket) => {
         player.avatarResetUnseen = false;
         if (lobby.gameState === 'finished' && lobby.lastTurnEnd) {
             socket.emit('roundEnded', lobby.lastTurnEnd);
+            if (lobby.galleryPhase) sendGallery(lobby, player);
         }
         updateNextTurnTimer(lobby);
         

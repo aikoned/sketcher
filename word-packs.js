@@ -219,4 +219,19 @@ const wordAliases = {
     'Alien': ['ET']
 };
 
-module.exports = { wordPacks, wordAliases };
+// Mash-ups join two single words ("Penguin Toaster"). They come from the easy and medium lists of
+// these packs, without words that are hard to combine: plurals, places, ingredients, animals that
+// look like another one.
+const MASHUP_CATEGORIES = ['general', 'animals', 'food'];
+const notForMashups = new Set(list(`Sun, Glasses, Scissors, Fence, Island, Gift, Lightning, Fire, Dice, Mailbox, Waterfall, Treehouse,
+    Campfire, Dentist, Firefighter, Magician, Lifeguard, Babysitter, Sandcastle, Escalator, Quicksand, Shipwreck, Birdhouse,
+    Bagpipes, Tattoo, Stingray, Cheetah, Pelican, Clownfish, Vulture, Woodpecker, Hummingbird, Firefly, Cockroach, Tadpole,
+    Dalmatian, Triceratops, Pterodactyl, Meerkat, Weasel, Anteater, Baboon, Goldfish, Tortoise, Mosquito, Seal, Grapes, Orange,
+    Milk, Candy, Pea, Pancakes, Tea, Butter, Steak, Nachos, Brownie, Smoothie, Milkshake, Lemonade, Omelette, Lasagna, Kebab,
+    Guacamole, Olive, Garlic, Ginger, Cauliflower, Chopsticks, Barbecue, Cereal, Cheesecake`));
+const mashupWords = Object.fromEntries(MASHUP_CATEGORIES.map((category) => [
+    category,
+    [...wordPacks[category].easy, ...wordPacks[category].medium].filter((word) => /^\w+$/.test(word) && !notForMashups.has(word))
+]));
+
+module.exports = { wordPacks, wordAliases, mashupWords };

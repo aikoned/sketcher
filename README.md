@@ -20,6 +20,9 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 - **Keyboard Shortcuts**: Press `?` in the game for the list
 - **Avatars**: Pick one of 12 faces or doodle your own; the host can swap a rude doodle for an ordinary face
 - **Throw Stuff**: Guessers can throw tomatoes, roses and confetti at the drawing, 10 per turn. They splat, slide off and never touch the drawing itself. The host can turn it off, and muted players' throws are hidden
+- **Mash-up Words**: Optional two-word mash-ups such as "Penguin Piano", worth 1.5x points to guessers and the sketcher. Either word order counts, and getting one word right tells only you
+- **Sabotage**: Optional. A correct guess earns a random card for that turn: Wobble shakes the sketcher's view, Colour Swap changes their brush, Fog blurs the picture for players still guessing. Cards only change what people see, never the drawing. They need someone left to guess, so games of two never get any
+- **Gallery and Awards**: After the game, look through every drawing, replay or save any of them, and vote for a favourite. Then come the silly awards: Accidental Picasso, Speed Demon, So Close, Nobody Got It and Best Wrong Guess (the host can hide that one)
 - **Replays**: Watch a drawing again after each turn, or save it as a picture
 - **Clips**: Save a 6-second time-lapse of a drawing with the word and the artist's name (MP4 or WebM, depending on the browser; a picture where video isn't supported)
 - **Reconnecting**: Rejoin after a dropped connection or a refresh with your score and your turn kept
@@ -40,6 +43,7 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
    - Pick a tomato, a rose or confetti and tap the drawing to throw it
 6. The turn ends when everyone has guessed or time runs out. The next player then draws
 7. A round is over once everyone has drawn. After the last round, the podium shows who won
+8. Open the gallery to vote for your favourite drawing, then see the awards. The host can go back to the lobby at any time
 
 ## Installation & Setup
 
@@ -70,7 +74,14 @@ Other optional environment variables:
 | --- | --- | --- |
 | `CHOICE_SECONDS` | 15 | Time the sketcher has to choose a topic |
 | `NEXT_TURN_SECONDS` | 10 | Break between turns |
+| `VOTE_SECONDS` | 60 | Time to vote in the gallery |
+| `SABOTAGE_COOLDOWN_SECONDS` | 5 | Wait after one sabotage before the next |
 | `ALLOWED_ORIGINS` | same origin only | Comma-separated list of other origins allowed to connect |
+
+`TEST_MODE=1` adds a second game mode so the mode picker can be tested. Don't set it on a public server.
+
+### Game modes
+Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description, the fewest players and which settings apply. The lobby shows a picker only when there is more than one. Classic is the only mode for now.
 
 ## Technology Stack
 - **Backend**: Node.js, Express, Socket.io
@@ -83,6 +94,7 @@ Other optional environment variables:
 Sketcher/
 ├── server.js           # Backend server and game logic
 ├── word-packs.js       # Topics by category and difficulty, and accepted alternatives
+├── album.js            # Compact copies of a game's drawings, for the gallery
 ├── package.json        # Dependencies and scripts
 ├── public/
 │   ├── index.html     # Main HTML structure
@@ -92,6 +104,8 @@ Sketcher/
 │   ├── avatar-picker.js # Choosing or doodling an avatar
 │   ├── clip.js        # Time-lapse video of a drawing
 │   ├── throw.js       # Things thrown at the drawing
+│   ├── sabotage.js    # Sabotage cards and their effects
+│   ├── gallery.js     # Gallery, voting and awards after a game
 │   ├── doodles.svg    # Background pattern
 │   ├── favicon.svg
 │   └── fonts/         # Self-hosted fonts and their licenses
@@ -104,7 +118,8 @@ Sketcher/
 - Drawing data validation to prevent malicious input
 - Doodle avatars are small lists of whole numbers, never images or markup
 - Limits on how often and how much players can throw
-- Memory limits to prevent resource exhaustion
+- Memory limits to prevent resource exhaustion. A game's gallery takes at most 2 MB; very detailed drawings lose some detail to fit, and it is freed when the host returns to the lobby
+- Sabotage cards and votes are handed out and checked by the server
 - Proper disconnection handling
 
 ## Topics Available
@@ -119,7 +134,7 @@ The game includes about 1,300 topics in `word-packs.js`, each split into easy, m
 
 New lobbies start with General, Doing Stuff and Cursed Combos on easy and medium. The host can change that, add their own words, or play with only their own words (at least 3 are needed).
 
-To add topics, edit the lists in `word-packs.js`. Other spellings or names to accept go in `wordAliases` in the same file.
+To add topics, edit the lists in `word-packs.js`. Other spellings or names to accept go in `wordAliases` in the same file. Mash-ups use the single words from General, Animals and Food; add any that read badly to `notForMashups`.
 
 ## Contributing
 This is a learning project demonstrating real-time multiplayer game development with WebSockets. Feel free to fork and extend it with new features!
