@@ -2,187 +2,241 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
+    <meta name="theme-color" content="#1fae8f">
     <title>Sketcher - Drawing Guessing Game</title>
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="preload" href="fonts/cherry-bomb-one-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="fonts/grandstander-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <!-- Global Settings (always visible top-right) -->
+    <!-- Icon sprite: ink strokes use currentColor, fills are the marker colours -->
+    <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+        <defs>
+            <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1.2-5L16 4.2a2 2 0 0 1 2.8 0l1 1a2 2 0 0 1 0 2.8L9 18.8z" fill="#ffd02e"/><path d="M14 6.4l3.8 3.6M4 20l1.2-5L9 18.8z"/></symbol>
+            <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M3.8 14.6 13 5.4a2 2 0 0 1 2.8 0l4.3 4.3a2 2 0 0 1 0 2.8L13 19.6H8.8l-5-5z" fill="#ff8fb8"/><path d="M8.6 10l6.8 6.8M8.8 19.6H21"/></symbol>
+            <symbol id="i-fill" viewBox="0 0 24 24"><path d="M10.5 3.8 18.8 12l-7 7a2 2 0 0 1-2.8 0L3.8 13.6a2 2 0 0 1 0-2.8z" fill="#45b9f5"/><path d="M8 2.5l4 4M3.4 12.2h15.2"/><path d="M20.4 15.5c1 1.6 1.6 2.6 1.6 3.6a1.7 1.7 0 0 1-3.4 0c0-1 .8-2 1.8-3.6z" fill="#45b9f5"/></symbol>
+            <symbol id="i-pick" viewBox="0 0 24 24"><path d="M4 20l.8-3.6 8.4-8.4 2.8 2.8-8.4 8.4z" fill="#fff"/><path d="M11.8 6.6l5.6 5.6M14.4 9l3.4-3.4a2 2 0 0 1 2.8 0 2 2 0 0 1 0 2.8L17.2 11.8" fill="#ff5b4d"/></symbol>
+            <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.5 5 4 9.5 8.5 14" fill="none"/><path d="M4.5 9.5H14a5 5 0 0 1 0 10h-3.5" fill="none"/></symbol>
+            <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15.5 5 20 9.5 15.5 14" fill="none"/><path d="M19.5 9.500H10a5 5 0 0 0 0 10h3.500" fill="none"/></symbol>
+            <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2.5" fill="#fff"/><path d="M9.4 4v16M14.7 4v16M4 9.4h16M4 14.7h16" stroke-width="1.6"/></symbol>
+            <symbol id="i-clear" viewBox="0 0 24 24"><path d="M6 8h12l-1 11.2a1.6 1.6 0 0 1-1.6 1.3H8.6A1.6 1.6 0 0 1 7 19.2z" fill="#ff5b4d"/><path d="M4 7.5h16M9.5 7V4.5h5V7M10.3 11.5v5M13.7 11.5v5"/></symbol>
+            <symbol id="i-shape-none" viewBox="0 0 24 24"><rect x="3.5" y="10.5" width="10" height="10" rx="1.5" fill="#ffd02e"/><circle cx="15.5" cy="8.5" r="5.2" fill="#45b9f5"/></symbol>
+            <symbol id="i-shape-rectangle" viewBox="0 0 24 24"><rect x="3.5" y="6" width="17" height="12.5" rx="1.5" fill="#ffd02e"/></symbol>
+            <symbol id="i-shape-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2" fill="#ffd02e"/></symbol>
+            <symbol id="i-shape-line" viewBox="0 0 24 24"><path d="M5 19 19 5" stroke-width="3.4"/></symbol>
+            <symbol id="i-shape-triangle" viewBox="0 0 24 24"><path d="M12 4l9 15.5H3z" fill="#ffd02e"/></symbol>
+            <symbol id="i-shape-arrow" viewBox="0 0 24 24"><path d="M5 19 18.5 5.5M10 5h9v9" fill="none" stroke-width="3"/></symbol>
+            <symbol id="i-shape-star" viewBox="0 0 24 24"><path d="M12 3l2.7 5.8 6.3.7-4.7 4.3 1.3 6.2-5.6-3.2L6.400 20l1.3-6.200L3 9.500l6.300-.7z" fill="#ffd02e"/></symbol>
+            <symbol id="i-size" viewBox="0 0 24 24"><circle cx="6" cy="16.500" r="2" fill="currentColor"/><circle cx="15.500" cy="11" r="5" fill="currentColor"/></symbol>
+            <symbol id="i-opacity" viewBox="0 0 24 24"><path d="M12 3.500c4 4.800 6 7.600 6 10.500a6 6 0 0 1-12 0c0-2.900 2-5.700 6-10.500z" fill="none"/><path d="M12 4v16a6 6 0 0 0 0-16z" fill="currentColor" stroke="none"/></symbol>
+            <symbol id="i-leave" viewBox="0 0 24 24"><path d="M5 3.500h9.500v17H5z" fill="#ffd02e"/><path d="M11 12h10M17.500 8.200 21.300 12l-3.800 3.800" fill="none"/></symbol>
+            <symbol id="i-stop" viewBox="0 0 24 24"><path d="M8.200 3.500h7.600l4.700 4.700v7.600l-4.700 4.700H8.200l-4.700-4.700V8.200z" fill="#ff5b4d"/><path d="M8.800 8.800l6.400 6.400M15.200 8.800l-6.400 6.400"/></symbol>
+            <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.500 14.500A8.200 8.200 0 0 1 9.500 4.500a8.200 8.200 0 1 0 10 10z" fill="#ffd02e"/></symbol>
+            <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.600" fill="#ffd02e"/><path d="M12 2.500v2M12 19.500v2M2.500 12h2M19.500 12h2M5.300 5.300l1.400 1.400M17.300 17.300l1.400 1.400M5.300 18.700l1.400-1.400M17.300 6.700l1.400-1.400"/></symbol>
+            <symbol id="i-sound" viewBox="0 0 24 24"><path d="M3.500 9.500h3.700L12 5.200v13.600l-4.800-4.300H3.500z" fill="#45b9f5"/><path d="M15.300 9.200a4 4 0 0 1 0 5.600M18 6.500a8 8 0 0 1 0 11" fill="none"/></symbol>
+            <symbol id="i-muted" viewBox="0 0 24 24"><path d="M3.500 9.500h3.700L12 5.200v13.600l-4.800-4.300H3.500z" fill="#ff5b4d"/><path d="M15.500 9.500l5 5M20.500 9.500l-5 5"/></symbol>
+        </defs>
+    </svg>
+
+    <!-- Global settings (always visible, top right) -->
     <div class="global-settings">
-        <button id="darkModeToggle" class="btn-icon" title="Toggle dark mode">🌙</button>
-        <button id="soundToggleBtn" class="btn-icon" title="Toggle sounds">🔊</button>
-        <div class="volume-control">
-            <input type="range" id="volumeSlider" min="0" max="100" value="50" title="Volume">
-            <span id="volumeValue">50%</span>
+        <div class="icon-slot help-slot">
+            <button id="helpBtn" class="btn-icon hidden" title="Help and shortcuts" aria-label="Help and shortcuts">?</button>
+        </div>
+        <div class="icon-slot">
+            <button id="darkModeToggle" class="btn-icon" title="Toggle dark mode" aria-label="Toggle dark mode">🌙</button>
+            <svg class="icon only-light" aria-hidden="true"><use href="#i-moon"/></svg>
+            <svg class="icon only-dark" aria-hidden="true"><use href="#i-sun"/></svg>
+        </div>
+        <div class="icon-slot sound-slot">
+            <button id="soundToggleBtn" class="btn-icon" title="Toggle sounds" aria-label="Toggle sounds">🔊</button>
+            <svg class="icon when-sound" aria-hidden="true"><use href="#i-sound"/></svg>
+            <svg class="icon when-muted" aria-hidden="true"><use href="#i-muted"/></svg>
+            <div class="volume-control">
+                <input type="range" id="volumeSlider" min="0" max="100" value="50" title="Volume" aria-label="Volume">
+                <span id="volumeValue">50%</span>
+            </div>
         </div>
     </div>
-    
+
     <div id="app">
         <!-- Welcome Screen -->
         <div id="welcomeScreen" class="screen">
-            <h1>🎨 Sketcher</h1>
-            <p>A multiplayer drawing guessing game</p>
-            <div class="input-group">
-                <input type="text" id="playerNameInput" placeholder="Enter your name" maxlength="20">
-            </div>
-            <div class="button-group">
-                <button id="createLobbyBtn" class="btn btn-primary">Create Lobby</button>
-                <button id="joinLobbyBtn" class="btn btn-secondary">Join Lobby</button>
-            </div>
-            <div id="joinLobbyForm" class="hidden">
-                <div class="input-group">
-                    <input type="text" id="lobbyIdInput" placeholder="Enter Lobby ID" maxlength="6">
+            <h1 class="logo" aria-label="Sketcher"><span aria-hidden="true">S</span><span aria-hidden="true">k</span><span aria-hidden="true">e</span><span aria-hidden="true">t</span><span aria-hidden="true">c</span><span aria-hidden="true">h</span><span aria-hidden="true">e</span><span aria-hidden="true">r</span></h1>
+            <p class="tagline">Draw it badly. Guess it fast.</p>
+
+            <div class="badge-wrap">
+                <div id="fxWelcomeFace" class="badge-face" aria-hidden="true"></div>
+                <div class="name-badge">
+                    <label for="playerNameInput" class="badge-band"><b>Hello</b> my name is</label>
+                    <input type="text" id="playerNameInput" placeholder="Enter your name" maxlength="20" autocomplete="nickname" spellcheck="false">
                 </div>
-                <button id="joinBtn" class="btn btn-primary">Join</button>
             </div>
+
+            <div class="button-group">
+                <button id="createLobbyBtn" class="btn btn-primary btn-big">Create lobby</button>
+                <button id="joinLobbyBtn" class="btn btn-sky btn-big">Join lobby</button>
+            </div>
+            <div id="joinLobbyForm" class="join-ticket hidden">
+                <label for="lobbyIdInput">Lobby code</label>
+                <div class="join-row">
+                    <input type="text" id="lobbyIdInput" placeholder="ABC123" autocomplete="off" autocapitalize="characters" spellcheck="false">
+                    <button id="joinBtn" class="btn btn-primary">Join</button>
+                </div>
+            </div>
+            <p id="welcomeError" class="form-error hidden" role="alert"></p>
+            <p class="desk-note">Drag anywhere on the desk to doodle while you wait.</p>
         </div>
 
         <!-- Lobby Screen -->
         <div id="lobbyScreen" class="screen hidden">
-            <h2>Lobby: <span id="lobbyIdDisplay"></span> <button id="copyLobbyBtn" class="btn-copy" title="Copy lobby code">📋</button></h2>
-            <div id="playersList">
-                <h3>Players:</h3>
-                <ul id="playersListItems"></ul>
+            <div class="lobby-side">
+                <h2 class="ticket"><span class="ticket-label">Lobby code</span> <span id="lobbyIdDisplay"></span> <button id="copyLobbyBtn" class="btn-copy" title="Copy lobby code" aria-label="Copy lobby code">📋</button><button id="copyInviteBtn" class="btn btn-small hidden" title="Copy a link friends can open">Copy invite link</button></h2>
+                <div id="playersList" class="panel">
+                    <h3>Players</h3>
+                    <ul id="playersListItems"></ul>
+                </div>
             </div>
-            
-            <div id="lobbySettings" class="lobby-settings hidden">
-                <h3>Game Settings <span id="settingsViewMode" class="view-mode-label"></span></h3>
-                <div class="setting-group">
-                    <label for="roundsInput">Number of Rounds:</label>
-                    <input type="number" id="roundsInput" min="1" max="20" value="3" step="1">
+
+            <div id="lobbySettings" class="lobby-settings panel hidden">
+                <h3>Game settings <span id="settingsViewMode" class="view-mode-label"></span></h3>
+                <div class="settings-row">
+                    <div class="setting-group">
+                        <label for="roundsInput">Rounds</label>
+                        <div class="stepper"><button type="button" class="step-btn" data-step-for="roundsInput" data-step="-1" aria-label="Less">−</button><input type="number" id="roundsInput" min="1" max="20" value="3" step="1"><button type="button" class="step-btn" data-step-for="roundsInput" data-step="1" aria-label="More">+</button></div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="drawTimeInput">Draw time (seconds)</label>
+                        <div class="stepper"><button type="button" class="step-btn" data-step-for="drawTimeInput" data-step="-10" aria-label="Less">−</button><input type="number" id="drawTimeInput" min="30" max="300" value="90" step="1"><button type="button" class="step-btn" data-step-for="drawTimeInput" data-step="10" aria-label="More">+</button></div>
+                    </div>
+                    <div class="setting-group">
+                        <label for="maxHintsInput">Hints per round</label>
+                        <select id="maxHintsInput">
+                            <option value="0">None</option>
+                            <option value="1">1 hint</option>
+                            <option value="2">2 hints</option>
+                            <option value="3" selected>3 hints</option>
+                        </select>
+                    </div>
                 </div>
-                <div class="setting-group">
-                    <label for="drawTimeInput">Draw Time (seconds):</label>
-                    <input type="number" id="drawTimeInput" min="30" max="300" value="90" step="1">
-                </div>
-                <div class="setting-group">
-                    <label for="maxHintsInput">Hints per Round:</label>
-                    <select id="maxHintsInput">
-                        <option value="0">None</option>
-                        <option value="1">1 hint</option>
-                        <option value="2">2 hints</option>
-                        <option value="3" selected>3 hints</option>
-                    </select>
-                </div>
-                
+
                 <!-- Word Pack Settings -->
                 <div class="word-packs-section">
-                    <h4>Word Packs</h4>
-                    <div class="setting-group">
-                        <label>Difficulty:</label>
+                    <div class="setting-group" role="group" aria-label="Difficulty">
+                        <span class="setting-label">Difficulty</span>
                         <div class="toggle-group">
-                            <button type="button" id="diffEasy" class="toggle-btn active" data-type="difficulty" data-value="easy">Easy</button>
-                            <button type="button" id="diffMedium" class="toggle-btn active" data-type="difficulty" data-value="medium">Medium</button>
-                            <button type="button" id="diffHard" class="toggle-btn" data-type="difficulty" data-value="hard">Hard</button>
+                        <button type="button" id="diffEasy" class="toggle-btn active" data-type="difficulty" data-value="easy">Easy</button>
+                        <button type="button" id="diffMedium" class="toggle-btn active" data-type="difficulty" data-value="medium">Medium</button>
+                        <button type="button" id="diffHard" class="toggle-btn" data-type="difficulty" data-value="hard">Hard</button>
                         </div>
                     </div>
-                    <div class="setting-group">
-                        <label>Categories:</label>
+                    <div class="setting-group" role="group" aria-label="Categories">
+                        <span class="setting-label">Categories</span>
                         <div class="toggle-group">
-                            <button type="button" id="catGeneral" class="toggle-btn active" data-type="category" data-value="general">General</button>
-                            <button type="button" id="catAnimals" class="toggle-btn" data-type="category" data-value="animals">Animals</button>
-                            <button type="button" id="catFood" class="toggle-btn" data-type="category" data-value="food">Food</button>
-                            <button type="button" id="catGaming" class="toggle-btn" data-type="category" data-value="gaming">Gaming</button>
-                            <button type="button" id="catAnime" class="toggle-btn" data-type="category" data-value="anime">Anime</button>
+                        <button type="button" id="catGeneral" class="toggle-btn active" data-type="category" data-value="general">General</button>
+                        <button type="button" id="catAnimals" class="toggle-btn" data-type="category" data-value="animals">Animals</button>
+                        <button type="button" id="catFood" class="toggle-btn" data-type="category" data-value="food">Food</button>
+                        <button type="button" id="catGaming" class="toggle-btn" data-type="category" data-value="gaming">Gaming</button>
+                        <button type="button" id="catAnime" class="toggle-btn" data-type="category" data-value="anime">Anime</button>
                         </div>
                     </div>
                 </div>
-                
+
                 <!-- Custom Words Section -->
                 <div class="custom-words-section">
-                    <h4>Custom Words (Optional)</h4>
-                    <textarea id="customWordsInput" placeholder="Enter custom words, one per line..." rows="4"></textarea>
-                    <div class="setting-group">
-                        <label for="useCustomWordsOnly">Use only custom words:</label>
-                        <input type="checkbox" id="useCustomWordsOnly">
+                    <label for="customWordsInput" class="setting-label">Your own words (optional)</label>
+                    <textarea id="customWordsInput" placeholder="Enter custom words, one per line..." rows="3"></textarea>
+                    <div class="custom-words-actions">
+                        <label for="useCustomWordsOnly" class="check"><input type="checkbox" id="useCustomWordsOnly"> Use only custom words</label>
+                        <span id="customWordsStatus" class="save-status hidden" role="status">✓ Saved</span>
+                        <button id="saveCustomWordsBtn" class="btn btn-small">Save words</button>
                     </div>
-                    <button id="saveCustomWordsBtn" class="btn btn-secondary">Save Words</button>
-                    <span id="customWordsStatus" class="save-status hidden">✓ Saved</span>
                 </div>
             </div>
-            
-            <button id="startGameBtn" class="btn btn-primary">Start Game</button>
-            <div id="waitingMessage" class="message">Waiting for host to start...</div>
-            <button id="leaveLobbyBtn" class="btn btn-danger leave-btn">Leave Lobby</button>
+
+            <div class="lobby-actions">
+                <button id="leaveLobbyBtn" class="btn btn-quiet leave-btn">Leave lobby</button>
+                <div id="waitingMessage" class="message">Waiting for host to start...</div>
+                <p id="startReason" class="start-reason hidden" role="status"></p>
+                <button id="startGameBtn" class="btn btn-primary btn-big">Start Game</button>
+            </div>
         </div>
 
         <!-- Topic Selection Screen (Sketcher Only) -->
         <div id="topicSelectionScreen" class="screen hidden">
-            <h2>Choose a topic to draw:</h2>
+            <h2 class="shout">Your turn! Pick a card</h2>
             <div id="topicChoices" class="topic-choices"></div>
+            <p id="topicCountdown" class="topic-countdown hidden" role="timer"></p>
         </div>
 
         <!-- Game Screen -->
         <div id="gameScreen" class="screen hidden">
             <div class="game-container">
-                <div class="game-sidebar">
-                    <div id="gameInfo">
-                        <h3>Game Info</h3>
-                        <div id="roundInfo" class="round-info"></div>
-                        <div id="timerDisplay" class="timer-display"></div>
-                        <div id="lagIndicator" class="lag-indicator" title="Connection quality">
-                            <span class="lag-dot"></span>
-                            <span class="lag-text">Connected</span>
+                <div id="gameInfo" class="hud">
+                    <div id="roundInfo" class="round-info"></div>
+                    <div id="wordBar" class="word-bar">
+                        <div class="clock"><div id="timerDisplay" class="timer-display" role="timer"></div></div>
+                        <div class="word-box">
+                            <div id="currentSketcherInfo"></div>
+                            <div id="topicInfo"></div>
                         </div>
-                        <div id="currentSketcherInfo"></div>
-                        <div id="topicInfo"></div>
                     </div>
-                    <div id="playersScores">
-                        <h3>Players & Scores</h3>
-                        <ul id="playersScoresList"></ul>
+                    <div id="lagIndicator" class="lag-indicator" title="Connection quality">
+                        <span class="lag-dot"></span>
+                        <span class="lag-text">Connected</span>
                     </div>
-                    <div id="wordPackInfo" class="word-pack-info"></div>
-                    <button id="endGameBtn" class="btn btn-danger hidden">End Game</button>
-                    <button id="leaveGameBtn" class="btn btn-secondary leave-game-btn">Leave Lobby</button>
                 </div>
-                
-                <div class="game-main">
-                    <div id="drawingTools" class="drawing-tools hidden">
-                        <h3>Drawing Tools</h3>
-                        <div class="tool-group">
-                            <label>Color:</label>
-                            <div class="color-presets">
-                                <button class="color-btn active" data-color="#000000" style="background-color: #000000" aria-label="Black"></button>
-                                <button class="color-btn" data-color="#FFFFFF" style="background-color: #FFFFFF" aria-label="White"></button>
-                                <button class="color-btn" data-color="#FF0000" style="background-color: #FF0000" aria-label="Red"></button>
-                                <button class="color-btn" data-color="#FF6B00" style="background-color: #FF6B00" aria-label="Orange"></button>
-                                <button class="color-btn" data-color="#FFFF00" style="background-color: #FFFF00" aria-label="Yellow"></button>
-                                <button class="color-btn" data-color="#00FF00" style="background-color: #00FF00" aria-label="Green"></button>
-                                <button class="color-btn" data-color="#00FFFF" style="background-color: #00FFFF" aria-label="Cyan"></button>
-                                <button class="color-btn" data-color="#0000FF" style="background-color: #0000FF" aria-label="Blue"></button>
-                                <button class="color-btn" data-color="#9B59B6" style="background-color: #9B59B6" aria-label="Purple"></button>
-                                <button class="color-btn" data-color="#FF69B4" style="background-color: #FF69B4" aria-label="Pink"></button>
-                                <button class="color-btn" data-color="#8B4513" style="background-color: #8B4513" aria-label="Brown"></button>
-                                <button class="color-btn" data-color="#808080" style="background-color: #808080" aria-label="Gray"></button>
-                            </div>
-                            <input type="color" id="colorPicker" value="#000000" title="Custom color">
-                        </div>
-                        <div class="tool-group recent-colors-group">
-                            <label>Recent:</label>
-                            <div id="recentColors" class="recent-colors"></div>
-                        </div>
-                        <div class="tool-group">
-                            <label>Size:</label>
-                            <input type="range" id="brushSize" min="1" max="50" value="3">
-                            <span id="brushSizeValue">3</span>
-                        </div>
-                        <div class="tool-group">
-                            <label>Opacity:</label>
-                            <input type="range" id="brushOpacity" min="10" max="100" value="100">
-                            <span id="brushOpacityValue">100%</span>
-                        </div>
-                        <div class="tool-group tool-buttons">
-                            <button id="penBtn" class="btn btn-primary active-tool" title="Pen tool (P)">✏️ Pen</button>
-                            <button id="eraserBtn" class="btn btn-secondary" title="Eraser tool (E)">🧹 Eraser</button>
-                            <button id="fillBtn" class="btn btn-secondary" title="Fill bucket (F)">🪣 Fill</button>
-                            <button id="eyedropperBtn" class="btn btn-secondary" title="Pick color from canvas (I)">💧 Pick</button>
-                            <button id="undoBtn" class="btn btn-secondary" title="Undo last action (Ctrl+Z)">↩️ Undo</button>
-                        </div>
-                        <div class="tool-group">
-                            <label>Shape:</label>
-                            <select id="shapeSelect" class="shape-select">
+
+                <div id="playersScores" class="panel">
+                    <h3>Players</h3>
+                    <ul id="playersScoresList"></ul>
+                    <div id="wordPackInfo" class="word-pack-info"></div>
+                    <div class="game-actions">
+                        <button id="endGameBtn" class="btn btn-quiet btn-small hidden" aria-label="End game" title="End the game for everyone"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>End game</span></button>
+                        <button id="leaveGameBtn" class="btn btn-quiet btn-small leave-game-btn" aria-label="Leave lobby" title="Leave lobby"><svg class="icon" aria-hidden="true"><use href="#i-leave"/></svg><span>Leave</span></button>
+                    </div>
+                </div>
+
+                <div class="stage">
+                    <div id="canvasWrapper" class="canvas-wrapper">
+                        <canvas id="gridCanvas" width="800" height="600"></canvas>
+                        <canvas id="drawingCanvas" width="800" height="600"></canvas>
+                        <div id="brushCursor" class="brush-cursor hidden" aria-hidden="true"></div>
+                        <div id="fxCanvasNote" class="canvas-note" aria-hidden="true"></div>
+                    </div>
+                </div>
+
+                <div id="drawingTools" class="drawing-tools panel hidden" role="toolbar" aria-label="Drawing tools">
+                    <div class="tool-group color-presets">
+                        <button class="color-btn active" data-color="#000000" style="background-color: #000000" aria-label="Black" title="Black"></button>
+                        <button class="color-btn" data-color="#FFFFFF" style="background-color: #FFFFFF" aria-label="White" title="White"></button>
+                        <button class="color-btn" data-color="#FF0000" style="background-color: #FF0000" aria-label="Red" title="Red"></button>
+                        <button class="color-btn" data-color="#FF6B00" style="background-color: #FF6B00" aria-label="Orange" title="Orange"></button>
+                        <button class="color-btn" data-color="#FFFF00" style="background-color: #FFFF00" aria-label="Yellow" title="Yellow"></button>
+                        <button class="color-btn" data-color="#00FF00" style="background-color: #00FF00" aria-label="Green" title="Green"></button>
+                        <button class="color-btn" data-color="#00FFFF" style="background-color: #00FFFF" aria-label="Cyan" title="Cyan"></button>
+                        <button class="color-btn" data-color="#0000FF" style="background-color: #0000FF" aria-label="Blue" title="Blue"></button>
+                        <button class="color-btn" data-color="#9B59B6" style="background-color: #9B59B6" aria-label="Purple" title="Purple"></button>
+                        <button class="color-btn" data-color="#FF69B4" style="background-color: #FF69B4" aria-label="Pink" title="Pink"></button>
+                        <button class="color-btn" data-color="#8B4513" style="background-color: #8B4513" aria-label="Brown" title="Brown"></button>
+                        <button class="color-btn" data-color="#808080" style="background-color: #808080" aria-label="Gray" title="Gray"></button>
+                    </div>
+                    <div class="tool-group ink-group">
+                        <input type="color" id="colorPicker" value="#000000" title="Current colour: click for a custom one" aria-label="Current colour, choose a custom colour">
+                        <div id="recentColors" class="recent-colors" role="group" aria-label="Recent colours"></div>
+                    </div>
+                    <div class="tool-group tool-buttons">
+                        <button id="penBtn" class="tool-btn active-tool" title="Pen (P)" aria-label="Pen"><svg class="icon" aria-hidden="true"><use href="#i-pen"/></svg></button>
+                        <button id="eraserBtn" class="tool-btn" title="Eraser (E)" aria-label="Eraser"><svg class="icon" aria-hidden="true"><use href="#i-eraser"/></svg></button>
+                        <button id="fillBtn" class="tool-btn" title="Fill bucket (F)" aria-label="Fill bucket"><svg class="icon" aria-hidden="true"><use href="#i-fill"/></svg></button>
+                        <button id="eyedropperBtn" class="tool-btn" title="Pick a colour from the canvas (I)" aria-label="Pick a colour from the canvas"><svg class="icon" aria-hidden="true"><use href="#i-pick"/></svg></button>
+                        <div class="tool-btn shape-tool" id="fxShapeTool" title="Shapes">
+                            <svg class="icon" aria-hidden="true"><use id="fxShapeIcon" href="#i-shape-none"/></svg>
+                            <select id="shapeSelect" class="shape-select" aria-label="Shape">
                                 <option value="none">None (Freehand)</option>
                                 <option value="rectangle">Rectangle</option>
                                 <option value="circle">Circle/Ellipse</option>
@@ -192,69 +246,72 @@
                                 <option value="star">Star</option>
                             </select>
                         </div>
-                        <div class="tool-group tool-extras">
-                            <button id="gridToggleBtn" class="btn btn-secondary" title="Toggle grid overlay (G)">📐 Grid</button>
-                            <button id="clearCanvasBtn" class="btn btn-secondary" title="Clear canvas">🗑️ Clear</button>
-                        </div>
+                        <button id="gridToggleBtn" class="tool-btn" title="Grid (G)" aria-label="Toggle grid"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></button>
+                        <button id="undoBtn" class="tool-btn" title="Undo (Ctrl+Z)" aria-label="Undo"><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg></button>
+                        <button id="redoBtn" class="tool-btn hidden" title="Redo (Ctrl+Y)" aria-label="Redo"><svg class="icon" aria-hidden="true"><use href="#i-redo"/></svg></button>
+                        <button id="clearCanvasBtn" class="tool-btn" title="Clear canvas" aria-label="Clear canvas"><svg class="icon" aria-hidden="true"><use href="#i-clear"/></svg></button>
                     </div>
-                    
-                    <div id="canvasWrapper" class="canvas-wrapper">
-                        <canvas id="gridCanvas" width="800" height="600"></canvas>
-                        <canvas id="drawingCanvas" width="800" height="600"></canvas>
+                    <div class="tool-group sliders">
+                        <label class="slider-row" title="Brush size (1-9)"><svg class="icon" aria-hidden="true"><use href="#i-size"/></svg><input type="range" id="brushSize" min="1" max="50" value="3" aria-label="Brush size"><span id="brushSizeValue">3</span></label>
+                        <label class="slider-row" title="Opacity"><svg class="icon" aria-hidden="true"><use href="#i-opacity"/></svg><input type="range" id="brushOpacity" min="10" max="100" value="100" aria-label="Opacity"><span id="brushOpacityValue">100%</span></label>
                     </div>
-                    
-                    <!-- Combined Chat and Guessing Panel -->
-                    <div id="chatPanel" class="chat-panel">
-                        <h4>💬 Chat & Guesses</h4>
-                        <div id="emojiReactions" class="emoji-reactions"></div>
-                        <div id="chatMessages" class="chat-messages"></div>
-                        <div id="unifiedInputContainer" class="chat-input">
-                            <input type="text" id="unifiedInput" placeholder="Type a message or guess..." maxlength="200">
-                            <button id="sendUnifiedBtn" class="btn btn-primary">Send</button>
-                        </div>
+                </div>
+
+                <div id="emojiReactions" class="emoji-reactions" role="group" aria-label="Send a reaction"></div>
+
+                <!-- Combined Chat and Guessing Panel -->
+                <div id="chatPanel" class="chat-panel panel">
+                    <h3>Guesses and chat</h3>
+                    <div id="chatMessages" class="chat-messages" role="log" aria-live="polite"></div>
+                    <button id="newMessagesPill" class="new-messages-pill hidden" type="button">New messages</button>
+                    <div id="unifiedInputContainer" class="chat-input">
+                        <input type="text" id="unifiedInput" placeholder="Type a message or guess..." maxlength="200" aria-label="Guess or message" autocomplete="off" enterkeyhint="send">
+                        <button id="sendUnifiedBtn" class="btn btn-primary btn-small">Send</button>
                     </div>
-                    
-                    <div id="gameMessages" class="game-messages hidden"></div>
                 </div>
             </div>
         </div>
 
         <!-- Round End Screen -->
         <div id="roundEndScreen" class="screen hidden">
-            <h2>Round Ended!</h2>
-            <div id="roundEndInfo">
-                <p>The word was: <strong id="revealedTopic"></strong></p>
+            <div id="roundEndInfo" class="reveal">
+                <p>The word was</p>
+                <h2><strong id="revealedTopic"></strong></h2>
             </div>
-            
+
             <!-- Replay Canvas -->
-            <div id="replayContainer" class="replay-container">
-                <h3>📹 Drawing Replay</h3>
-                <canvas id="replayCanvas" width="400" height="300"></canvas>
+            <div id="replayContainer" class="replay-container panel">
+                <h3>Watch it again</h3>
+                <div class="replay-frame"><canvas id="replayCanvas" width="400" height="300"></canvas></div>
                 <div class="replay-controls">
-                    <button id="playReplayBtn" class="btn btn-secondary">▶️ Play Replay</button>
-                    <button id="saveReplayBtn" class="btn btn-secondary" title="Save drawing as PNG">💾 Save</button>
-                    <div class="speed-controls">
-                        <span>Speed:</span>
+                    <button id="playReplayBtn" class="btn btn-sky btn-small">▶️ Play Replay</button>
+                    <div class="speed-controls" role="group" aria-label="Replay speed">
                         <button class="speed-btn" data-speed="0.5">0.5x</button>
                         <button class="speed-btn active" data-speed="1">1x</button>
                         <button class="speed-btn" data-speed="2">2x</button>
                         <button class="speed-btn" data-speed="4">4x</button>
                     </div>
+                    <button id="saveReplayBtn" class="btn btn-small" title="Save drawing as PNG">Save picture</button>
                 </div>
             </div>
-            
-            <div id="finalScores">
-                <h3>Scores:</h3>
+
+            <div id="finalScores" class="panel">
+                <h3>Scores</h3>
                 <ul id="finalScoresList"></ul>
             </div>
-            <button id="newRoundBtn" class="btn btn-primary">Start New Round</button>
+            <div class="round-end-actions">
+                <button id="newRoundBtn" class="btn btn-primary btn-big">Start New Round</button>
+                <p class="wait-note">Waiting for the host to start the next round</p>
+                <p id="nextRoundStatus" class="next-round-status hidden" role="status"></p>
+                <button id="pauseNextRoundBtn" class="btn hidden" type="button">Pause</button>
+            </div>
         </div>
 
         <!-- Game End Screen with Podium -->
         <div id="gameEndScreen" class="screen hidden">
-            <h2>🎉 Game Over! 🎉</h2>
+            <h2 class="shout">Game over!</h2>
             <div id="gameEndInfo">
-                <p>The final word was: <strong id="gameEndTopic"></strong></p>
+                <p>The final word was <strong id="gameEndTopic"></strong></p>
             </div>
             <div class="podium-container">
                 <div class="podium">
@@ -263,16 +320,19 @@
                     <div id="podiumThird" class="podium-place third"></div>
                 </div>
             </div>
-            <button id="backToLobbyBtn" class="btn btn-primary">Back to Lobby</button>
+            <div class="round-end-actions">
+                <button id="backToLobbyBtn" class="btn btn-primary btn-big">Back to Lobby</button>
+                <p class="wait-note">Waiting for the host to head back to the lobby</p>
+            </div>
         </div>
 
         <!-- Error Messages -->
-        <div id="errorMessage" class="error-message hidden"></div>
-        
+        <div id="errorMessage" class="error-message hidden" role="alert"></div>
+
         <!-- Connection Recovery Overlay -->
         <div id="connectionOverlay" class="connection-overlay hidden">
-            <div class="connection-content">
-                <div class="spinner"></div>
+            <div class="connection-content panel">
+                <div class="spinner" aria-hidden="true"></div>
                 <h3 id="connectionStatus">Reconnecting...</h3>
                 <p id="connectionMessage">Please wait while we restore your connection</p>
                 <button id="reconnectBtn" class="btn btn-primary hidden">Retry Connection</button>
@@ -280,7 +340,27 @@
         </div>
     </div>
 
+    <!-- Short-lived notices written by addGameMessage(); styled as toasts -->
+    <div id="gameMessages" class="game-messages" role="status" aria-live="polite"></div>
+
+    <!-- Help: opened with showModal(); the close button needs no script -->
+    <dialog id="helpDialog" class="help-dialog panel" aria-labelledby="helpTitle">
+        <h2 id="helpTitle">Shortcuts</h2>
+        <p>These work while you are drawing.</p>
+        <dl class="shortcut-list">
+            <div><dt><kbd>P</kbd></dt><dd>Pen</dd></div>
+            <div><dt><kbd>E</kbd></dt><dd>Eraser</dd></div>
+            <div><dt><kbd>F</kbd></dt><dd>Fill bucket</dd></div>
+            <div><dt><kbd>I</kbd></dt><dd>Pick a colour</dd></div>
+            <div><dt><kbd>G</kbd></dt><dd>Show or hide the grid</dd></div>
+            <div><dt><kbd>1</kbd> to <kbd>9</kbd></dt><dd>Brush size</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd></div>
+        </dl>
+        <form method="dialog"><button class="btn btn-primary">Got it</button></form>
+    </dialog>
+
     <script src="/socket.io/socket.io.js"></script>
     <script src="game.js"></script>
+    <script src="ui-fx.js"></script>
 </body>
 </html>
