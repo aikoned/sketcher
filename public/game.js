@@ -7,7 +7,8 @@ const sounds = {
     roundStart: null,
     roundEnd: null,
     timerWarning: null,
-    reaction: null
+    reaction: null,
+    yourTurn: null
 };
 
 // Initialize sound effects
@@ -22,6 +23,7 @@ function initSounds() {
     sounds.roundEnd = createChimeSound([783.99, 659.25, 523.25], 0.2); // Descending
     sounds.timerWarning = createToneSound(440, 0.1, 'square', 0.2); // A4 beep
     sounds.reaction = createToneSound(880, 0.08, 'sine', 0.2); // Quick blip
+    sounds.yourTurn = createChimeSound([659.25, 880, 1174.66], 0.25); // Rising: only for the sketcher
 }
 
 // Browsers limit the number of audio contexts, so all sounds share one
@@ -118,7 +120,6 @@ const roundsInput = document.getElementById('roundsInput');
 const drawTimeInput = document.getElementById('drawTimeInput');
 const maxHintsInput = document.getElementById('maxHintsInput');
 const settingsViewMode = document.getElementById('settingsViewMode');
-const leaveLobbyBtn = document.getElementById('leaveLobbyBtn');
 
 const topicChoices = document.getElementById('topicChoices');
 const drawingCanvas = document.getElementById('drawingCanvas');
@@ -163,7 +164,6 @@ const playersScoresList = document.getElementById('playersScoresList');
 const gameMessages = document.getElementById('gameMessages');
 const endGameBtn = document.getElementById('endGameBtn');
 const lagIndicator = document.getElementById('lagIndicator');
-const leaveGameBtn = document.getElementById('leaveGameBtn');
 const wordPackInfo = document.getElementById('wordPackInfo');
 const saveReplayBtn = document.getElementById('saveReplayBtn');
 
@@ -177,16 +177,10 @@ const useCustomWordsOnly = document.getElementById('useCustomWordsOnly');
 const saveCustomWordsBtn = document.getElementById('saveCustomWordsBtn');
 
 // Word pack elements
-const diffEasy = document.getElementById('diffEasy');
-const diffMedium = document.getElementById('diffMedium');
-const diffHard = document.getElementById('diffHard');
-const catGeneral = document.getElementById('catGeneral');
-const catAnimals = document.getElementById('catAnimals');
-const catFood = document.getElementById('catFood');
-const catGaming = document.getElementById('catGaming');
-const catAnime = document.getElementById('catAnime');
-const saveWordPacksBtn = document.getElementById('saveWordPacksBtn');
 const wordPackToggleBtns = document.querySelectorAll('.toggle-btn');
+const difficultyBtns = [...wordPackToggleBtns].filter(btn => btn.dataset.type === 'difficulty');
+const categoryBtns = [...wordPackToggleBtns].filter(btn => btn.dataset.type === 'category');
+const customWordsWarning = document.getElementById('customWordsWarning');
 
 // Chat elements
 const chatPanel = document.getElementById('chatPanel');
@@ -215,6 +209,20 @@ const podiumThird = document.getElementById('podiumThird');
 const backToLobbyBtn = document.getElementById('backToLobbyBtn');
 
 const errorMessage = document.getElementById('errorMessage');
+const welcomeError = document.getElementById('welcomeError');
+const copyInviteBtn = document.getElementById('copyInviteBtn');
+const startReason = document.getElementById('startReason');
+const gameLength = document.getElementById('gameLength');
+const topicCountdown = document.getElementById('topicCountdown');
+const nextRoundStatus = document.getElementById('nextRoundStatus');
+const pauseNextRoundBtn = document.getElementById('pauseNextRoundBtn');
+const redoBtn = document.getElementById('redoBtn');
+const brushCursor = document.getElementById('brushCursor');
+const helpBtn = document.getElementById('helpBtn');
+const helpDialog = document.getElementById('helpDialog');
+const confirmDialog = document.getElementById('confirmDialog');
+const newMessagesPill = document.getElementById('newMessagesPill');
+const gameEndRest = document.getElementById('gameEndRest');
 
 // Game state
 let myPlayerId = null;
@@ -230,6 +238,7 @@ let nextStrokeId = 1;
 let timerInterval = null;
 let currentPlayers = [];
 let drawingHistory = []; // Every action on the canvas, in the same order as on the server
+let undoneActions = []; // Groups of actions we can redo, latest last
 let recentColors = []; // Track recent colors used
 const MAX_RECENT_COLORS = 8;
 const MAX_CHAT_MESSAGES = 50; // Maximum number of messages to keep in chat
@@ -270,6 +279,14 @@ const LAG_THRESHOLD_FAIR = 150; // ms
 const LAG_THRESHOLD_POOR = 300; // ms
 
 let currentSketcherName = ''; // Track current sketcher's name
+
+const DEFAULT_SETTINGS = {
+    rounds: 2, drawTime: 90, maxHints: 3,
+    difficulties: ['easy', 'medium'], categories: ['general', 'actions', 'cursed'],
+    customWords: '', useCustomWordsOnly: false
+};
+const MIN_CUSTOM_WORDS = 3; // Needed to play with custom words only
+const TURN_BREAK_SECONDS = 10; // Between turns; only used to estimate the length of a game
 
 // QOL: Load persistent settings from localStorage
 function loadPersistentSettings() {
@@ -361,65 +378,192 @@ const TAB_HIDDEN_RESYNC_THRESHOLD_MS = 10000; // 10 seconds
 let tabHiddenTime = 0;
 
 // Event Listeners
-createLobbyBtn.addEventListener('click', () => {
+function createLobby() {
+    const name = readPlayerName();
+    if (name) socket.emit('createLobby', { playerName: name });
+}
+
+function joinLobby() {
+    const name = readPlayerName();
+    if (!name) return;
+    if (lobbyIdInput.value.length !== LOBBY_CODE_LENGTH) {
+        showWelcomeError(`Lobby codes are ${LOBBY_CODE_LENGTH} letters and numbers`, lobbyIdInput);
+        return;
+    }
+    socket.emit('joinLobby', { playerName: name, lobbyId: lobbyIdInput.value });
+}
+
+const LOBBY_CODE_LENGTH = 6;
+
+// The name in the field, saved for next time and for reconnecting; empty if there is none
+function readPlayerName() {
     const name = playerNameInput.value.trim();
     if (!name) {
-        showError('Please enter your name');
-        return;
+        showWelcomeError('Enter your name first', playerNameInput);
+        return '';
     }
+    hideWelcomeError();
     myPlayerName = name;
-    // Save to session storage for reconnection
     sessionStorage.setItem('playerName', name);
     savePersistentSettings();
-    socket.emit('createLobby', { playerName: name });
-});
+    return name;
+}
+
+function showWelcomeError(message, field) {
+    welcomeError.textContent = message;
+    welcomeError.classList.remove('hidden');
+    if (!field) return;
+    field.setAttribute('aria-invalid', 'true');
+    field.focus();
+    shake(field);
+}
+
+function hideWelcomeError() {
+    welcomeError.classList.add('hidden');
+    playerNameInput.removeAttribute('aria-invalid');
+    lobbyIdInput.removeAttribute('aria-invalid');
+}
+
+function shake(element) {
+    element.classList.remove('input-shake');
+    void element.offsetWidth; // Restarts the animation
+    element.classList.add('input-shake');
+    setTimeout(() => element.classList.remove('input-shake'), 400);
+}
+
+// Accepts a code in any case with stray characters around it, or a whole invite link
+function cleanLobbyCode(text) {
+    const invite = /[?&]lobby=(\w+)/i.exec(text);
+    return (invite ? invite[1] : text).replace(/[^a-z0-9]/gi, '').toUpperCase().slice(0, LOBBY_CODE_LENGTH);
+}
+
+createLobbyBtn.addEventListener('click', createLobby);
+joinBtn.addEventListener('click', joinLobby);
 
 joinLobbyBtn.addEventListener('click', () => {
-    joinLobbyForm.classList.toggle('hidden');
+    hideWelcomeError();
+    if (!joinLobbyForm.classList.toggle('hidden')) lobbyIdInput.focus();
 });
 
-joinBtn.addEventListener('click', () => {
-    const name = playerNameInput.value.trim();
-    const lobbyId = lobbyIdInput.value.trim().toUpperCase();
-    
-    if (!name || !lobbyId) {
-        showError('Please enter your name and lobby ID');
-        return;
-    }
-    
-    myPlayerName = name;
-    // Save to session storage for reconnection
-    sessionStorage.setItem('playerName', name);
-    savePersistentSettings();
-    socket.emit('joinLobby', { playerName: name, lobbyId: lobbyId });
+playerNameInput.addEventListener('input', hideWelcomeError);
+playerNameInput.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    if (joinLobbyForm.classList.contains('hidden')) createLobby();
+    else joinLobby();
 });
+
+lobbyIdInput.addEventListener('input', () => {
+    hideWelcomeError();
+    const code = cleanLobbyCode(lobbyIdInput.value);
+    if (code !== lobbyIdInput.value) lobbyIdInput.value = code;
+});
+lobbyIdInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') joinLobby();
+});
+
+// Opened from an invite link: everything is filled in except, for new players, the name
+function openInvite() {
+    const invited = cleanLobbyCode(new URLSearchParams(location.search).get('lobby') || '');
+    if (!invited) return;
+    if (invited !== sessionStorage.getItem('lobbyId')) {
+        // The link beats a game this tab was in before
+        sessionStorage.removeItem('lobbyId');
+        sessionStorage.removeItem('rejoinToken');
+    }
+    lobbyIdInput.value = invited;
+    joinLobbyForm.classList.remove('hidden');
+}
+
+function clearInviteFromUrl() {
+    if (location.search) history.replaceState(null, '', location.pathname);
+}
+
+// Opening a keyboard uninvited is a nuisance on touch screens
+const hasKeyboard = matchMedia('(hover: hover) and (pointer: fine)').matches;
+
+openInvite();
+if (hasKeyboard) {
+    const inviteReady = !joinLobbyForm.classList.contains('hidden') && playerNameInput.value;
+    (inviteReady ? joinBtn : playerNameInput).focus();
+}
 
 startGameBtn.addEventListener('click', () => {
-    const rounds = parseInt(roundsInput.value) || 3;
-    const drawTime = parseInt(drawTimeInput.value) || 90;
-    const maxHints = parseInt(maxHintsInput.value);
-    socket.emit('startGame', { rounds: rounds, drawTime: drawTime, maxHints: maxHints });
+    socket.emit('startGame', numberSettings());
 });
+
+function numberSettings() {
+    return {
+        rounds: parseInt(roundsInput.value) || DEFAULT_SETTINGS.rounds,
+        drawTime: parseInt(drawTimeInput.value) || DEFAULT_SETTINGS.drawTime,
+        maxHints: parseInt(maxHintsInput.value)
+    };
+}
 
 // Emit settings updates when host changes them
 function emitSettingsUpdate() {
     if (!isHost) return;
-    socket.emit('updateGameSettings', {
-        rounds: parseInt(roundsInput.value) || 3,
-        drawTime: parseInt(drawTimeInput.value) || 90,
-        maxHints: parseInt(maxHintsInput.value)
+    socket.emit('updateGameSettings', numberSettings());
+    updateGameLength();
+}
+
+for (const input of [roundsInput, drawTimeInput, maxHintsInput]) {
+    input.addEventListener('change', () => {
+        emitSettingsUpdate();
+        saveHostSettings();
     });
 }
 
-if (roundsInput) roundsInput.addEventListener('change', emitSettingsUpdate);
-if (drawTimeInput) drawTimeInput.addEventListener('change', emitSettingsUpdate);
-if (maxHintsInput) maxHintsInput.addEventListener('change', emitSettingsUpdate);
+// A host's settings are remembered for their next lobby
+function saveHostSettings() {
+    if (!isHost) return;
+    try {
+        localStorage.setItem('sketcher_hostSettings', JSON.stringify({
+            ...numberSettings(),
+            difficulties: activeValues(difficultyBtns),
+            categories: activeValues(categoryBtns),
+            customWords: customWordsInput.value,
+            useCustomWordsOnly: useCustomWordsOnly.checked
+        }));
+    } catch (e) {
+        console.warn('Failed to save host settings:', e);
+    }
+}
+
+function restoreHostSettings() {
+    let saved = null;
+    try {
+        saved = JSON.parse(localStorage.getItem('sketcher_hostSettings'));
+    } catch (e) { /* Unreadable: use the defaults */ }
+    const settings = { ...DEFAULT_SETTINGS, ...saved };
+    applySettingsFromServer(settings);
+    customWordsInput.value = settings.customWords;
+    customWordsInput.placeholder = CUSTOM_WORDS_PLACEHOLDER;
+}
+
+const CUSTOM_WORDS_PLACEHOLDER = customWordsInput.placeholder;
+
+// "5 players x 2 rounds = 10 turns, about 17 min"
+function updateGameLength() {
+    const players = currentPlayers.filter(p => !p.disconnected).length;
+    const { rounds, drawTime } = numberSettings();
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    if (players < 2) {
+        gameLength.textContent = `Everyone draws ${rounds === 1 ? 'once' : rounds === 2 ? 'twice' : `${rounds} times`}`;
+        return;
+    }
+    const turns = players * rounds;
+    const minutes = Math.max(1, Math.round(turns * (drawTime + TURN_BREAK_SECONDS) / 60));
+    gameLength.textContent = `${plural(players, 'player')} × ${plural(rounds, 'round')} = ${plural(turns, 'turn')}, about ${minutes} min`;
+}
 
 clearCanvasBtn.addEventListener('click', () => {
     if (!canDraw) return;
     finishStroke();
-    setDrawing([]);
-    socket.emit('draw', { type: 'clear' });
+    const last = drawingHistory[drawingHistory.length - 1];
+    if (!last || last.type === 'clear') return; // Already blank
+    const clearData = { type: 'clear', strokeId: nextStrokeId++ };
+    addOwnActions([clearData]);
+    socket.emit('draw', clearData);
 });
 
 eraserBtn.addEventListener('click', () => {
@@ -439,6 +583,7 @@ if (fillBtn) {
 if (undoBtn) {
     undoBtn.addEventListener('click', undo);
 }
+redoBtn.addEventListener('click', redo);
 
 if (shapeSelect) {
     shapeSelect.addEventListener('change', (e) => {
@@ -492,6 +637,26 @@ if (copyLobbyBtn) {
         }
     });
 }
+
+// Invite link button. Phones offer their share sheet instead of the clipboard.
+let inviteBtnTimeout = null;
+copyInviteBtn.addEventListener('click', async () => {
+    const url = `${location.origin}${location.pathname}?lobby=${currentLobbyId}`;
+    try {
+        if (navigator.share && !hasKeyboard) {
+            await navigator.share({ title: 'Sketcher', text: 'Come and draw with me!', url });
+            return;
+        }
+        await copyText(url);
+        copyInviteBtn.textContent = 'Link copied!';
+        clearTimeout(inviteBtnTimeout);
+        inviteBtnTimeout = setTimeout(() => {
+            copyInviteBtn.textContent = 'Copy invite link';
+        }, 1800);
+    } catch (e) {
+        if (e.name !== 'AbortError') showError(`Couldn't copy the link. The code is ${currentLobbyId}`);
+    }
+});
 
 // Opacity slider
 if (brushOpacity) {
@@ -630,19 +795,37 @@ function isTyping(element) {
 
 // Keyboard shortcuts
 document.addEventListener('keydown', (e) => {
+    if (e.target === unifiedInput && e.key === 'Escape') {
+        unifiedInput.blur();
+        return;
+    }
     // Only handle shortcuts when not typing in an input
-    if (isTyping(e.target) || !canDraw) return;
+    if (!e.key || isTyping(e.target) || document.querySelector('dialog[open]')) return;
     
     const key = e.key.toLowerCase();
     
     // Leave browser shortcuts like Ctrl+P and Ctrl+1 alone
     if (e.ctrlKey || e.metaKey || e.altKey) {
-        if (key === 'z' && !e.altKey && !e.shiftKey) {
+        const isRedo = (key === 'z' && e.shiftKey) || (key === 'y' && !e.shiftKey);
+        const isUndo = key === 'z' && !e.shiftKey;
+        if (canDraw && !e.altKey && (isUndo || isRedo)) {
             e.preventDefault();
-            undo();
+            if (isRedo) redo();
+            else undo();
         }
         return;
     }
+    
+    if (key === '?') {
+        helpDialog.showModal();
+        return;
+    }
+    if (key === 'enter' && !gameScreen.classList.contains('hidden') && !e.target.closest('button, [role="button"]')) {
+        e.preventDefault();
+        unifiedInput.focus();
+        return;
+    }
+    if (!canDraw) return;
     
     switch(key) {
         case 'p':
@@ -663,34 +846,60 @@ document.addEventListener('keydown', (e) => {
         case '1': case '2': case '3': case '4': case '5':
         case '6': case '7': case '8': case '9':
             // Quick brush sizes: 1-9 maps to sizes 2-18
-            const newSize = parseInt(key) * 2;
-            brushSize.value = newSize;
-            brushSizeValue.textContent = newSize;
-            savePersistentSettings();
+            setBrushSize(parseInt(key) * 2);
+            break;
+        case '[':
+            setBrushSize(parseInt(brushSize.value, 10) - 2);
+            break;
+        case ']':
+            setBrushSize(parseInt(brushSize.value, 10) + 2);
+            break;
+        case 'c':
+            clearCanvasBtn.click();
             break;
     }
 });
 
-// Leave lobby button
-if (leaveLobbyBtn) {
-    leaveLobbyBtn.addEventListener('click', () => {
-        if (confirm('Are you sure you want to leave the lobby?')) {
-            socket.emit('leaveLobby');
-        }
+// Help
+helpBtn.addEventListener('click', () => helpDialog.showModal());
+
+// Ask before doing something that can't be undone. Resolves to true if the player goes ahead.
+function askConfirm({ title, text, action }) {
+    document.getElementById('confirmTitle').textContent = title;
+    document.getElementById('confirmText').textContent = text;
+    document.getElementById('confirmOkBtn').textContent = action;
+    if (confirmDialog.open) confirmDialog.close('');
+    confirmDialog.returnValue = '';
+    confirmDialog.showModal();
+    return new Promise(resolve => {
+        confirmDialog.addEventListener('close', () => resolve(confirmDialog.returnValue === 'ok'), { once: true });
     });
 }
 
-// Leave game button (during active game)
-if (leaveGameBtn) {
-    leaveGameBtn.addEventListener('click', () => {
-        if (confirm('Are you sure you want to leave the game?')) {
-            socket.emit('leaveLobby');
-        }
+async function confirmLeave() {
+    const inLobby = !lobbyScreen.classList.contains('hidden');
+    const agreed = await askConfirm({
+        title: inLobby ? 'Leave the lobby?' : 'Leave the game?',
+        text: inLobby ? 'You can come back with the lobby code.' : "You will lose your points, and you can't rejoin until this game is over.",
+        action: 'Leave'
     });
+    if (agreed) socket.emit('leaveLobby');
+}
+
+for (const id of ['leaveLobbyBtn', 'leaveGameBtn', 'leaveRoundEndBtn', 'leaveGameEndBtn']) {
+    document.getElementById(id).addEventListener('click', confirmLeave);
+}
+
+async function confirmKick(player) {
+    const agreed = await askConfirm({
+        title: `Kick ${player.name}?`,
+        text: 'They will be removed from the lobby.',
+        action: 'Kick'
+    });
+    if (agreed) socket.emit('kickPlayer', { playerId: player.id });
 }
 
 // Status indicators for save confirmations
-const wordPacksStatus = document.getElementById('wordPacksStatus');
 const customWordsStatus = document.getElementById('customWordsStatus');
 
 let saveStatusTimeout = null;
@@ -706,27 +915,40 @@ function showSaveStatus(statusElement) {
     }, 2000);
 }
 
-// Custom words
-if (saveCustomWordsBtn) {
-    saveCustomWordsBtn.addEventListener('click', saveCustomWords);
-}
+// Custom words: saved when the field loses focus, or with the button
+saveCustomWordsBtn.addEventListener('click', saveCustomWords);
+customWordsInput.addEventListener('change', saveCustomWords);
+customWordsInput.addEventListener('input', updateCustomWordsWarning);
+useCustomWordsOnly.addEventListener('change', saveCustomWords);
 
 function saveCustomWords() {
-    const words = customWordsInput.value.split('\n')
-        .map(w => w.trim())
-        .filter(w => w.length > 0);
-    
+    if (!isHost) return;
     // Confirmed by customWordsUpdated
     socket.emit('updateCustomWords', {
-        words: words,
+        words: customWordsInput.value.split('\n'),
         useCustomWordsOnly: useCustomWordsOnly.checked
     });
+    updateCustomWordsWarning();
+    saveHostSettings();
+}
+
+// "Only custom words" has no effect until there are enough of them: say so
+function updateCustomWordsWarning(savedWords) {
+    const typed = customWordsInput.value.split('\n').map(w => w.trim().toLowerCase()).filter(Boolean);
+    // The server knows better which words count as the same
+    const count = Array.isArray(savedWords) ? savedWords.length : new Set(typed).size;
+    const missing = MIN_CUSTOM_WORDS - count;
+    const show = isHost && useCustomWordsOnly.checked && missing > 0;
+    customWordsWarning.classList.toggle('hidden', !show);
+    if (show) {
+        customWordsWarning.textContent = `Add ${missing} more ${missing === 1 ? 'word' : 'words'} to play with only your own. Until then the word packs are used too.`;
+    }
 }
 
 // Settings visibility helpers
 function setSettingsEditable(editable) {
     const inputs = [roundsInput, drawTimeInput, maxHintsInput, customWordsInput, useCustomWordsOnly];
-    const buttons = [saveCustomWordsBtn, diffEasy, diffMedium, diffHard, catGeneral, catAnimals, catFood, catGaming, catAnime];
+    const buttons = [saveCustomWordsBtn, ...wordPackToggleBtns];
     
     inputs.forEach(input => {
         if (input) input.disabled = !editable;
@@ -743,6 +965,7 @@ function setSettingsEditable(editable) {
     if (settingsViewMode) {
         settingsViewMode.textContent = editable ? '' : '(View Only)';
     }
+    updateCustomWordsWarning();
 }
 
 function applySettingsFromServer(settings) {
@@ -756,20 +979,8 @@ function applySettingsFromServer(settings) {
         maxHintsInput.value = settings.maxHints;
     }
     
-    // Update difficulty toggles
-    if (settings.difficulties) {
-        if (diffEasy) diffEasy.classList.toggle('active', settings.difficulties.includes('easy'));
-        if (diffMedium) diffMedium.classList.toggle('active', settings.difficulties.includes('medium'));
-        if (diffHard) diffHard.classList.toggle('active', settings.difficulties.includes('hard'));
-    }
-    
-    // Update category toggles
-    if (settings.categories) {
-        if (catGeneral) catGeneral.classList.toggle('active', settings.categories.includes('general'));
-        if (catAnimals) catAnimals.classList.toggle('active', settings.categories.includes('animals'));
-        if (catFood) catFood.classList.toggle('active', settings.categories.includes('food'));
-        if (catGaming) catGaming.classList.toggle('active', settings.categories.includes('gaming'));
-        if (catAnime) catAnime.classList.toggle('active', settings.categories.includes('anime'));
+    for (const [buttons, values] of [[difficultyBtns, settings.difficulties], [categoryBtns, settings.categories]]) {
+        if (values) buttons.forEach(btn => btn.classList.toggle('active', values.includes(btn.dataset.value)));
     }
     
     // Update custom words info
@@ -781,26 +992,19 @@ function applySettingsFromServer(settings) {
     if (useCustomWordsOnly && settings.useCustomWordsOnly !== undefined) {
         useCustomWordsOnly.checked = settings.useCustomWordsOnly;
     }
+    updateGameLength();
 }
 
 // Word packs - auto-save on change
 function saveWordPacks() {
-    const difficulties = [];
-    if (diffEasy && diffEasy.classList.contains('active')) difficulties.push('easy');
-    if (diffMedium && diffMedium.classList.contains('active')) difficulties.push('medium');
-    if (diffHard && diffHard.classList.contains('active')) difficulties.push('hard');
-    
-    const categories = [];
-    if (catGeneral && catGeneral.classList.contains('active')) categories.push('general');
-    if (catAnimals && catAnimals.classList.contains('active')) categories.push('animals');
-    if (catFood && catFood.classList.contains('active')) categories.push('food');
-    if (catGaming && catGaming.classList.contains('active')) categories.push('gaming');
-    if (catAnime && catAnime.classList.contains('active')) categories.push('anime');
-    
     socket.emit('updateWordPacks', {
-        difficulties: difficulties,
-        categories: categories
+        difficulties: activeValues(difficultyBtns),
+        categories: activeValues(categoryBtns)
     });
+}
+
+function activeValues(buttons) {
+    return buttons.filter(btn => btn.classList.contains('active')).map(btn => btn.dataset.value);
 }
 
 // Toggle buttons for word packs - click to toggle active state
@@ -808,6 +1012,7 @@ wordPackToggleBtns.forEach(btn => {
     btn.addEventListener('click', () => {
         btn.classList.toggle('active');
         saveWordPacks();
+        saveHostSettings();
     });
 });
 
@@ -838,16 +1043,37 @@ function sendUnifiedMessage() {
     unifiedInput.value = '';
 }
 
-// Helper function to limit chat messages and scroll to bottom
-function limitAndScrollChat() {
-    if (!chatMessages) return;
-    
+// Add a message to the chat. Follows along at the bottom, but leaves someone who scrolled up to
+// read where they are.
+function appendToChat(messageDiv, isOwn = false) {
+    const distance = chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight;
+    const follow = isOwn || distance < CHAT_FOLLOW_DISTANCE;
+    chatMessages.appendChild(messageDiv);
     while (chatMessages.children.length > MAX_CHAT_MESSAGES) {
         chatMessages.removeChild(chatMessages.firstChild);
     }
-    
-    chatMessages.scrollTop = chatMessages.scrollHeight;
+    if (follow) scrollChatToEnd();
+    else newMessagesPill.classList.remove('hidden');
 }
+
+const CHAT_FOLLOW_DISTANCE = 40; // px
+
+function scrollChatToEnd() {
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+    newMessagesPill.classList.add('hidden');
+}
+
+function clearChat() {
+    chatMessages.innerHTML = '';
+    newMessagesPill.classList.add('hidden');
+}
+
+newMessagesPill.addEventListener('click', scrollChatToEnd);
+chatMessages.addEventListener('scroll', () => {
+    if (chatMessages.scrollHeight - chatMessages.scrollTop - chatMessages.clientHeight < CHAT_FOLLOW_DISTANCE) {
+        newMessagesPill.classList.add('hidden');
+    }
+});
 
 function addChatMessage(data) {
     if (!chatMessages) return;
@@ -865,13 +1091,16 @@ function addChatMessage(data) {
         messageDiv.classList.add(data.messageType);
     }
     
+    const isOwn = data.playerId === myPlayerId;
+    messageDiv.classList.toggle('own', isOwn);
+    
     // Create message content with mute button
     const authorSpan = document.createElement('span');
     authorSpan.className = 'chat-author';
     authorSpan.textContent = data.playerName + ':';
     
     // Add mute button if not own message
-    if (data.playerId && data.playerId !== myPlayerId) {
+    if (data.playerId && !isOwn) {
         const muteBtn = document.createElement('button');
         muteBtn.className = 'mute-btn';
         muteBtn.textContent = mutedPlayers.has(data.playerId) ? '🔊' : '🔇';
@@ -887,9 +1116,7 @@ function addChatMessage(data) {
     messageDiv.appendChild(authorSpan);
     messageDiv.appendChild(document.createTextNode(' '));
     messageDiv.appendChild(textSpan);
-    chatMessages.appendChild(messageDiv);
-    
-    limitAndScrollChat();
+    appendToChat(messageDiv, isOwn);
 }
 
 // Toggle mute for a player
@@ -918,9 +1145,7 @@ function addSystemChatMessage(message, messageType = 'system') {
     const messageDiv = document.createElement('div');
     messageDiv.className = `chat-message ${messageType}`;
     messageDiv.innerHTML = `<span class="chat-text">${escapeHtml(message)}</span>`;
-    chatMessages.appendChild(messageDiv);
-    
-    limitAndScrollChat();
+    appendToChat(messageDiv);
 }
 
 function escapeHtml(text) {
@@ -1002,10 +1227,17 @@ newRoundBtn.addEventListener('click', () => {
     socket.emit('startGame');
 });
 
-endGameBtn.addEventListener('click', () => {
-    if (confirm('Are you sure you want to end the game early?')) {
-        socket.emit('endGame');
-    }
+pauseNextRoundBtn.addEventListener('click', () => {
+    socket.emit('pauseNextTurn', { paused: !nextTurn.paused });
+});
+
+endGameBtn.addEventListener('click', async () => {
+    const agreed = await askConfirm({
+        title: 'End the game?',
+        text: 'It stops for everyone, and the scores so far are final.',
+        action: 'End game'
+    });
+    if (agreed) socket.emit('endGame');
 });
 
 // Color preset buttons
@@ -1014,6 +1246,7 @@ colorButtons.forEach(btn => {
         const color = btn.dataset.color;
         colorPicker.value = color;
         updateActiveColorButton(btn);
+        updateBrushCursor();
     });
 });
 
@@ -1037,6 +1270,7 @@ function setTool(tool) {
         if (shapeSelect) shapeSelect.value = 'none';
         currentShape = 'none';
     }
+    updateBrushCursor();
 }
 
 // Grid overlay functions
@@ -1170,9 +1404,50 @@ function updateRecentColorsDisplay() {
     });
 }
 
-brushSize.addEventListener('input', (e) => {
-    brushSizeValue.textContent = e.target.value;
+brushSize.addEventListener('input', () => setBrushSize(brushSize.value));
+
+function setBrushSize(size) {
+    brushSize.value = size; // Kept within the slider's range by the browser
+    brushSizeValue.textContent = brushSize.value;
     savePersistentSettings();
+    updateBrushCursor();
+}
+
+// The size the current tool paints with
+function effectiveBrushSize() {
+    const size = parseInt(brushSize.value, 10);
+    return currentTool === 'eraser' ? Math.min(size * 2, 50) : size;
+}
+
+// A ring around the mouse showing what the brush will cover
+let brushPointer = null; // Position on the wrapper in CSS pixels while a mouse or pen is over the canvas
+
+function updateBrushCursor() {
+    const show = canDraw && brushPointer !== null && !['fill', 'eyedropper'].includes(currentTool);
+    brushCursor.classList.toggle('hidden', !show);
+    if (!show) return;
+    const diameter = Math.max(4, effectiveBrushSize() * drawingCanvas.clientWidth / CANVAS_WIDTH);
+    brushCursor.style.width = brushCursor.style.height = `${diameter}px`;
+    brushCursor.style.borderColor = currentTool === 'eraser' ? '#FFFFFF' : colorPicker.value;
+    brushCursor.style.transform = `translate(${brushPointer.x - diameter / 2}px, ${brushPointer.y - diameter / 2}px)`;
+}
+
+function trackBrushPointer(e) {
+    if (e.pointerType === 'touch') return;
+    const { x, y } = getCanvasCoordinates(e);
+    const scale = drawingCanvas.clientWidth / CANVAS_WIDTH;
+    brushPointer = {
+        x: drawingCanvas.offsetLeft + drawingCanvas.clientLeft + x * scale,
+        y: drawingCanvas.offsetTop + drawingCanvas.clientTop + y * scale
+    };
+    updateBrushCursor();
+}
+
+drawingCanvas.addEventListener('pointerenter', trackBrushPointer);
+drawingCanvas.addEventListener('pointermove', trackBrushPointer);
+drawingCanvas.addEventListener('pointerleave', () => {
+    brushPointer = null;
+    updateBrushCursor();
 });
 
 // Initialize preview canvas (overlay for real-time shape preview)
@@ -1252,7 +1527,9 @@ function createBoard(canvas, scale) {
             if (repaint) paintTranslucent();
             repaint = false;
             translucent = null;
-            if (action.type === 'line') {
+            if (action.type === 'clear') {
+                clear();
+            } else if (action.type === 'line') {
                 paintSegments(context, [action]);
             } else if (action.type === 'shape') {
                 paintShape(context, action);
@@ -1390,35 +1667,65 @@ function addActions(actions) {
     board.apply(actions);
 }
 
+// The same for something we just drew: it replaces whatever could be redone
+function addOwnActions(actions) {
+    addActions(actions);
+    undoneActions = [];
+    updateUndoButtons();
+}
+
+function repaint() {
+    // Nothing before the last clear can be seen
+    let start = drawingHistory.length;
+    while (start > 0 && drawingHistory[start - 1].type !== 'clear') start--;
+    board.clear();
+    board.apply(drawingHistory.slice(start));
+}
+
 // Replace the whole drawing, e.g. with the server's copy after a rejoin
 function setDrawing(actions) {
     drawingHistory = [];
-    board.clear();
+    undoneActions = [];
     for (const action of actions) {
         drawingHistory.push(action);
         if (action.strokeId >= nextStrokeId) nextStrokeId = action.strokeId + 1;
     }
-    board.apply(drawingHistory);
+    repaint();
+    updateUndoButtons();
 }
 
-// Remove the last stroke, shape or fill. Mirrors undoLastAction on the server.
+// Remove the last stroke, shape, fill or clear and return it. Mirrors undoLastAction on the server.
 function undoLastAction() {
-    const last = drawingHistory.pop();
-    if (!last) return;
-    while (last.strokeId !== undefined && drawingHistory.length > 0 &&
-           drawingHistory[drawingHistory.length - 1].strokeId === last.strokeId) {
-        drawingHistory.pop();
-    }
-    board.clear();
-    board.apply(drawingHistory);
+    const last = drawingHistory[drawingHistory.length - 1];
+    if (!last) return [];
+    let start = drawingHistory.length - 1;
+    while (last.strokeId !== undefined && start > 0 && drawingHistory[start - 1].strokeId === last.strokeId) start--;
+    const undone = drawingHistory.splice(start);
+    repaint();
+    return undone;
 }
 
 function undo() {
     if (!canDraw) return;
     finishStroke();
     if (drawingHistory.length === 0) return;
-    undoLastAction();
+    undoneActions.push(undoLastAction());
+    updateUndoButtons();
     socket.emit('draw', { type: 'undo' });
+}
+
+function redo() {
+    if (!canDraw) return;
+    finishStroke();
+    if (undoneActions.length === 0) return;
+    addActions(undoneActions.pop());
+    updateUndoButtons();
+    socket.emit('draw', { type: 'redo' });
+}
+
+function updateUndoButtons() {
+    undoBtn.disabled = drawingHistory.length === 0;
+    redoBtn.disabled = undoneActions.length === 0;
 }
 
 // Clear preview canvas
@@ -1513,7 +1820,7 @@ function startDrawing(e) {
     
     if (currentTool === 'fill') {
         const fillData = { type: 'fill', strokeId: nextStrokeId++, x: pixelX, y: pixelY, color: colorPicker.value };
-        addActions([fillData]);
+        addOwnActions([fillData]);
         socket.emit('draw', fillData);
         addRecentColor(fillData.color);
         return;
@@ -1521,13 +1828,12 @@ function startDrawing(e) {
     
     // Fix the tool settings for the whole stroke, so a shortcut pressed midway can't change it
     const isErasing = currentTool === 'eraser';
-    const size = parseInt(brushSize.value, 10);
     activeStroke = {
         id: nextStrokeId++,
         tool: currentTool,
         shape: currentShape,
         color: isErasing ? '#FFFFFF' : colorPicker.value,
-        size: isErasing ? Math.min(size * 2, 50) : size,
+        size: effectiveBrushSize(),
         opacity: isErasing ? 1 : currentOpacity,
         startX: x,
         startY: y,
@@ -1558,7 +1864,7 @@ function addStrokeSegment(x, y) {
     activeStroke.y = y;
     
     // Draw locally immediately for responsiveness
-    addActions([lineData]);
+    addOwnActions([lineData]);
     
     // Performance: Batch strokes instead of sending every pointermove
     strokeBatch.push(lineData);
@@ -1643,7 +1949,7 @@ function finishStroke() {
         clearPreview();
         const shapeData = activeShapeAction();
         if (shapeData.x1 !== shapeData.x2 || shapeData.y1 !== shapeData.y2) {
-            addActions([shapeData]);
+            addOwnActions([shapeData]);
             socket.emit('draw', shapeData);
             addRecentColor(shapeData.color);
         }
@@ -1673,11 +1979,47 @@ function showScreen(screen) {
     if (gameEndScreen) gameEndScreen.classList.add('hidden');
     
     screen.classList.remove('hidden');
+    updateTitle();
 }
 
-function showLobby(startText = 'Start Game', waitingText = 'Waiting for host to start...') {
-    startGameBtn.textContent = startText;
-    waitingMessage.textContent = waitingText;
+// The tab title says what is going on, for players who are waiting in another tab
+let titleFlashInterval = null;
+
+function updateTitle() {
+    clearInterval(titleFlashInterval);
+    titleFlashInterval = null;
+    document.title = currentTitle();
+}
+
+function currentTitle() {
+    const isShown = screen => !screen.classList.contains('hidden');
+    if (isShown(topicSelectionScreen)) return 'Your turn! Pick a word - Sketcher';
+    if (isShown(gameScreen)) {
+        if (!timerInterval || isChoosing) return `${currentSketcherName} is choosing - Sketcher`;
+        return `${timerDisplay.textContent} ${isSketcher ? 'Draw!' : canGuess ? 'Guess the word' : 'You got it'} - Sketcher`;
+    }
+    if (isShown(roundEndScreen)) return 'Turn over - Sketcher';
+    if (isShown(gameEndScreen)) return 'Game over - Sketcher';
+    if (isShown(lobbyScreen)) return `Lobby ${currentLobbyId} - Sketcher`;
+    return 'Sketcher - Drawing Guessing Game';
+}
+
+// Our turn, but the player is looking at something else
+function flashTitle() {
+    if (!document.hidden) return;
+    let on = false;
+    clearInterval(titleFlashInterval);
+    titleFlashInterval = setInterval(() => {
+        on = !on;
+        document.title = on ? '✏️ YOUR TURN! ✏️' : currentTitle();
+    }, 1000);
+}
+
+let isBetweenTurns = false; // In the lobby because a turn was skipped, with the game still on
+
+function showLobby(betweenTurns = false) {
+    isBetweenTurns = betweenTurns;
+    startGameBtn.textContent = betweenTurns ? 'Start next turn' : 'Start Game';
     lobbySettings.classList.remove('hidden'); // Everyone sees the settings; only the host can edit
     updateHostControls();
     showScreen(lobbyScreen);
@@ -1686,12 +2028,76 @@ function showLobby(startText = 'Start Game', waitingText = 'Waiting for host to 
 // Show or hide everything that only the host may use, on every screen
 function updateHostControls() {
     startGameBtn.classList.toggle('hidden', !isHost);
-    waitingMessage.classList.toggle('hidden', isHost);
     endGameBtn.classList.toggle('hidden', !isHost);
     newRoundBtn.classList.toggle('hidden', !isHost);
     if (backToLobbyBtn) backToLobbyBtn.classList.toggle('hidden', !isHost);
+    updateBreakControls();
     setSettingsEditable(isHost);
     setPlayers(currentPlayers); // Kick buttons
+}
+
+// The host can only start with enough players: say what is missing. Everyone else waits for the host.
+function updateStartState() {
+    const missing = 2 - currentPlayers.filter(p => !p.disconnected).length;
+    const reason = missing > 0 ? `Need ${missing} more ${missing === 1 ? 'player' : 'players'} to start` : '';
+    startGameBtn.disabled = missing > 0;
+    newRoundBtn.disabled = missing > 0;
+    
+    const host = currentPlayers.find(p => p.isHost);
+    waitingMessage.textContent = reason && !isBetweenTurns ? 'Waiting for more players...'
+        : `Waiting for ${host ? host.name : 'the host'} to start${isBetweenTurns ? ' the next turn' : ''}...`;
+    
+    const countdown = isBetweenTurns ? nextTurnText() : '';
+    startReason.textContent = countdown || (isHost ? reason : '');
+    startReason.classList.toggle('hidden', !startReason.textContent);
+    waitingMessage.classList.toggle('hidden', isHost || Boolean(countdown));
+}
+
+// Countdown to the next turn, which the server starts
+const NO_BREAK = { idle: true, next: 'turn', nextRound: 0, secondsLeft: null, paused: false };
+let nextTurn = NO_BREAK;
+let nextTurnDeadline = 0;
+let nextTurnInterval = null;
+
+socket.on('nextTurnStatus', showNextTurn);
+
+function showNextTurn(status) {
+    clearInterval(nextTurnInterval);
+    nextTurn = status;
+    if (status.secondsLeft !== null) {
+        nextTurnDeadline = Date.now() + status.secondsLeft * 1000;
+        nextTurnInterval = setInterval(renderNextTurn, 250);
+    }
+    renderNextTurn();
+}
+
+function stopNextTurn() {
+    clearInterval(nextTurnInterval);
+    nextTurn = NO_BREAK;
+    renderNextTurn();
+}
+
+function nextTurnText() {
+    if (nextTurn.paused) return isHost ? 'Paused. Start when everyone is ready' : 'The host paused the game';
+    if (nextTurn.idle) return '';
+    if (nextTurn.secondsLeft === null) return 'Waiting for players to come back';
+    const seconds = Math.max(0, Math.ceil((nextTurnDeadline - Date.now()) / 1000));
+    const what = { turn: 'Next turn', round: `Round ${nextTurn.nextRound} starts`, end: 'Final scores' }[nextTurn.next];
+    return `${what} in ${seconds}s`;
+}
+
+function renderNextTurn() {
+    const text = nextTurnText();
+    if (nextRoundStatus.textContent !== text) nextRoundStatus.textContent = text;
+    nextRoundStatus.classList.toggle('hidden', !text);
+    updateBreakControls();
+    updateStartState();
+}
+
+function updateBreakControls() {
+    pauseNextRoundBtn.classList.toggle('hidden', !isHost || (nextTurn.secondsLeft === null && !nextTurn.paused));
+    pauseNextRoundBtn.textContent = nextTurn.paused ? 'Resume countdown' : 'Pause';
+    newRoundBtn.textContent = nextTurn.next === 'end' ? 'Show final scores' : 'Start now';
 }
 
 // Forget everything that belongs to the round that just ended
@@ -1707,14 +2113,18 @@ function resetRoundState() {
     canDraw = false;
     canGuess = false;
     hasGuessedCorrectly = false;
+    isChoosing = false;
     if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
     stopTimer();
     stopReplay();
+    stopNextTurn();
+    updateBrushCursor();
 }
 
 // Timer. Runs towards a deadline, so throttled background tabs don't fall behind.
 let timerDeadline = 0;
 let displayedSeconds = null;
+let isChoosing = false; // The clock is counting down the choice of a word, not the drawing
 
 function startTimer(seconds) {
     clearInterval(timerInterval);
@@ -1737,10 +2147,13 @@ function updateTimerDisplay() {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     timerDisplay.textContent = `${mins}:${secs.toString().padStart(2, '0')}`;
-    timerDisplay.classList.toggle('warning', seconds <= 10);
-    if (seconds === 10 || seconds === 5 || seconds === 3) {
+    timerDisplay.classList.toggle('warning', seconds <= (isChoosing ? 5 : 10));
+    if (isChoosing) {
+        topicCountdown.textContent = `Pick one in ${seconds}s, or we'll pick for you`;
+    } else if (seconds === 10 || seconds === 5 || seconds === 3) {
         playSound('timerWarning');
     }
+    if (!titleFlashInterval) updateTitle();
 }
 
 function stopTimer() {
@@ -1768,6 +2181,8 @@ function setPlayers(players) {
     currentPlayers = players;
     updatePlayersList(players);
     updatePlayersScores(players);
+    updateStartState();
+    updateGameLength();
 }
 
 function updatePlayersList(players) {
@@ -1779,17 +2194,21 @@ function updatePlayersList(players) {
         nameSpan.className = 'player-name';
         nameSpan.textContent = player.name;
         li.appendChild(nameSpan);
+        li.classList.toggle('is-away', player.disconnected);
+        
+        if (player.isHost) {
+            const badge = document.createElement('span');
+            badge.className = 'badge-host';
+            badge.textContent = 'Host';
+            li.appendChild(badge);
+        }
         
         // Add kick button for host (but not for themselves)
         if (isHost && player.id !== myPlayerId) {
             const kickBtn = document.createElement('button');
             kickBtn.className = 'kick-btn';
             kickBtn.textContent = '❌ Kick';
-            kickBtn.addEventListener('click', () => {
-                if (confirm(`Are you sure you want to kick ${player.name}?`)) {
-                    socket.emit('kickPlayer', { playerId: player.id });
-                }
-            });
+            kickBtn.addEventListener('click', () => confirmKick(player));
             li.appendChild(kickBtn);
         }
         
@@ -1810,6 +2229,7 @@ function updatePlayersScores(players) {
         }
         nameSpan.textContent = `${player.name}: ${player.score} pts`;
         li.appendChild(nameSpan);
+        li.classList.toggle('is-away', player.disconnected);
         
         // Add kick button for host during game (but not for themselves or the sketcher)
         if (isHost && player.id !== myPlayerId) {
@@ -1817,11 +2237,7 @@ function updatePlayersScores(players) {
             kickBtn.className = 'kick-btn';
             kickBtn.textContent = '❌';
             kickBtn.title = `Kick ${player.name}`;
-            kickBtn.addEventListener('click', () => {
-                if (confirm(`Are you sure you want to kick ${player.name}?`)) {
-                    socket.emit('kickPlayer', { playerId: player.id });
-                }
-            });
+            kickBtn.addEventListener('click', () => confirmKick(player));
             li.appendChild(kickBtn);
         }
         
@@ -1840,9 +2256,10 @@ function leaveToWelcomeScreen() {
     sessionStorage.removeItem('rejoinToken');
     currentLobbyId = null;
     isHost = false;
+    if (confirmDialog.open) confirmDialog.close('');
     resetRoundState();
     setPlayers([]);
-    if (chatMessages) chatMessages.innerHTML = '';
+    clearChat();
     showScreen(welcomeScreen);
 }
 
@@ -1944,12 +2361,14 @@ socket.on('lobbyCreated', (data) => {
     isHost = true;
     lobbyIdDisplay.textContent = currentLobbyId;
     currentPlayers = data.players;
+    clearInviteFromUrl();
+    restoreHostSettings();
     showLobby();
     
-    // The new lobby has default settings: send it the ones shown on screen
+    // The new lobby has default settings: send it this host's
     emitSettingsUpdate();
     saveWordPacks();
-    if (customWordsInput.value.trim()) saveCustomWords();
+    if (customWordsInput.value.trim() || useCustomWordsOnly.checked) saveCustomWords();
 });
 
 socket.on('lobbyJoined', (data) => {
@@ -1958,6 +2377,9 @@ socket.on('lobbyJoined', (data) => {
     isHost = false; // Joining a lobby means you're not the host
     lobbyIdDisplay.textContent = currentLobbyId;
     currentPlayers = data.players;
+    clearInviteFromUrl();
+    customWordsInput.value = '';
+    customWordsInput.placeholder = CUSTOM_WORDS_PLACEHOLDER;
     applySettingsFromServer(data.settings);
     showLobby();
 });
@@ -1967,13 +2389,25 @@ socket.on('playerJoined', (data) => {
 });
 
 socket.on('playerLeft', (data) => {
+    showProgress(data.progress);
     setPlayers(data.players);
 });
 
 function showWordPackInfo(difficulties, categories) {
     if (!wordPackInfo) return;
-    const list = names => names.map(n => n.charAt(0).toUpperCase() + n.slice(1)).join(', ');
+    const label = value => [...wordPackToggleBtns].find(btn => btn.dataset.value === value).textContent;
+    const list = values => values.map(label).join(', ');
     wordPackInfo.innerHTML = `<strong>Difficulty:</strong> ${list(difficulties)}<br><strong>Categories:</strong> ${list(categories)}`;
+}
+
+// "Round 1 of 2" and "Turn 3 of 5"
+function showProgress({ currentRound, totalRounds, turn, turnsInRound }) {
+    const round = document.createElement('span');
+    round.textContent = `Round ${currentRound} of ${totalRounds}`;
+    const turnSpan = document.createElement('span');
+    turnSpan.className = 'turn-info';
+    turnSpan.textContent = `Turn ${turn} of ${turnsInRound}`;
+    roundInfo.replaceChildren(round, ' ', turnSpan);
 }
 
 function showTopic(prefix, topic, className) {
@@ -2000,29 +2434,40 @@ function showGuessedTopic(topic) {
 }
 
 socket.on('roundStarted', (data) => {
-    playSound('roundStart');
     resetRoundState();
     isSketcher = (data.sketcherId === myPlayerId);
     
     setPlayers(data.players);
     showWordPackInfo(data.difficulties, data.categories);
-    roundInfo.textContent = `Round ${data.currentRound} of ${data.totalRounds}`;
+    showProgress(data);
     
     // Fresh tools, canvas and chat for the new round
     setTool('pen');
     setDrawing([]);
-    if (chatMessages) chatMessages.innerHTML = '';
+    clearChat();
     
     const sketcher = data.players.find(p => p.id === data.sketcherId);
-    showChoosingPhase(sketcher ? sketcher.name : '');
+    showChoosingPhase(sketcher ? sketcher.name : '', data.choiceTime);
+    if (data.turn === 1) {
+        addGameMessage(data.currentRound === data.totalRounds && data.totalRounds > 1 ? 'Final round!' : `Round ${data.currentRound} begins!`, 'info');
+    }
+    if (isSketcher) {
+        playSound('yourTurn');
+        flashTitle();
+    } else {
+        playSound('roundStart');
+    }
 });
 
 // The sketcher picks a word (topicChoices follows); everyone else waits and can chat
-function showChoosingPhase(sketcherName) {
+function showChoosingPhase(sketcherName, secondsLeft) {
+    isChoosing = true;
     drawingTools.classList.add('hidden');
     currentSketcherInfo.textContent = `${sketcherName} is choosing a word...`;
     currentSketcherName = sketcherName;
     topicInfo.textContent = '';
+    topicCountdown.classList.remove('hidden');
+    startTimer(secondsLeft);
     showScreen(isSketcher ? topicSelectionScreen : gameScreen);
 }
 
@@ -2045,12 +2490,13 @@ function showTopicChoices(topics) {
 
 socket.on('topicSelected', (data) => {
     setDrawing([]);
-    showDrawingPhase(data.topic, data.wordHint);
-    startTimer(data.drawTime);
+    showDrawingPhase(data.topic, data.wordHint, data.drawTime);
+    if (data.autoPicked) addGameMessage(`Time's up! We picked "${data.topic}" for you`, 'warning');
 });
 
 // topic is only known to the sketcher and to players who have guessed it
-function showDrawingPhase(topic, wordHint) {
+function showDrawingPhase(topic, wordHint, secondsLeft) {
+    isChoosing = false;
     canDraw = isSketcher;
     canGuess = !isSketcher && !hasGuessedCorrectly;
     drawingTools.classList.toggle('hidden', !isSketcher);
@@ -2067,16 +2513,16 @@ function showDrawingPhase(topic, wordHint) {
         } else {
             // Word hint with underscores preserving spaces (e.g., "___ _____" for "Ice Cream")
             showWordHint(wordHint);
-            if (unifiedInput) unifiedInput.placeholder = 'Type your guess or message...';
+            if (unifiedInput) unifiedInput.placeholder = 'Type your guess';
         }
     }
+    startTimer(secondsLeft);
     showScreen(gameScreen);
+    if (canGuess && hasKeyboard && !document.querySelector('dialog[open]')) unifiedInput.focus();
 }
 
 socket.on('drawing', (data) => {
-    if (data.type === 'clear') {
-        setDrawing([]);
-    } else if (data.type === 'undo') {
+    if (data.type === 'undo') {
         undoLastAction();
     } else {
         addActions([data]);
@@ -2121,17 +2567,26 @@ socket.on('roundEnded', (data) => {
     }
     
     revealedTopic.textContent = topic;
-    finalScoresList.innerHTML = '';
-    data.scores.forEach(player => {
-        const li = document.createElement('li');
-        li.textContent = `${scoreRank(data.scores, player) + 1}. ${player.name}: ${player.score} pts`;
-        finalScoresList.appendChild(li);
-    });
-    
-    if (replayCtx) replayCtx.clearRect(0, 0, replayCanvas.width, replayCanvas.height);
-    newRoundBtn.textContent = 'Start Next Round';
+    revealedTopic.classList.toggle('long', topic.length > 18);
+    showScoreRows(finalScoresList, data.scores, data.scores);
+    showFinishedDrawing();
     showScreen(roundEndScreen);
 });
+
+function showScoreRows(list, players, allPlayers) {
+    list.replaceChildren(...players.map(player => {
+        const li = document.createElement('li');
+        li.textContent = `${scoreRank(allPlayers, player) + 1}. ${player.name}: ${player.score} pts`;
+        return li;
+    }));
+}
+
+function showFinishedDrawing() {
+    const finished = createBoard(document.createElement('canvas'), 1);
+    finished.apply(lastReplayData);
+    replayCtx.drawImage(finished.canvas, 0, 0, replayCanvas.width, replayCanvas.height);
+    playReplayBtn.disabled = lastReplayData.length === 0;
+}
 
 // 0 for first place; tied players share a rank
 function scoreRank(scores, player) {
@@ -2158,6 +2613,10 @@ function showGameEndScreen(scores, topic) {
         }
     });
     
+    // Everyone who missed the podium
+    showScoreRows(gameEndRest, scores.slice(3), scores);
+    gameEndRest.classList.toggle('hidden', scores.length <= 3);
+    
     const gameEndTopic = document.getElementById('gameEndTopic');
     if (gameEndTopic) gameEndTopic.textContent = topic;
     
@@ -2165,6 +2624,11 @@ function showGameEndScreen(scores, topic) {
 }
 
 socket.on('error', (data) => {
+    if (!welcomeScreen.classList.contains('hidden')) {
+        const joining = !joinLobbyForm.classList.contains('hidden');
+        showWelcomeError(data.message, joining ? lobbyIdInput : null);
+        return;
+    }
     showError(data.message);
 });
 
@@ -2194,6 +2658,7 @@ socket.on('rejoinSuccess', (data) => {
     myPlayerName = sessionStorage.getItem('playerName');
     lobbyIdDisplay.textContent = currentLobbyId;
     
+    clearInviteFromUrl();
     applySettingsFromServer(data.settings);
     if (data.customWords) customWordsInput.value = data.customWords.join('\n');
     
@@ -2204,7 +2669,7 @@ socket.on('rejoinSuccess', (data) => {
         showLobby();
     } else if (data.gameState === 'finished') {
         // Followed by roundEnded unless the last round was skipped
-        showLobby('Start Next Round', 'Waiting for host to start next round...');
+        showLobby(true);
     } else {
         applyRoundState(data);
     }
@@ -2218,17 +2683,16 @@ function applyRoundState(data) {
     hasGuessedCorrectly = data.hasGuessed;
     setPlayers(data.players);
     showWordPackInfo(data.difficulties, data.categories);
-    roundInfo.textContent = `Round ${data.currentRound} of ${data.totalRounds}`;
+    showProgress(data);
     
     if (data.gameState === 'choosing') {
         if (data.topicChoices) showTopicChoices(data.topicChoices);
-        showChoosingPhase(data.sketcherName);
+        showChoosingPhase(data.sketcherName, data.choiceTimeRemaining);
     } else {
         currentSketcherName = data.sketcherName;
         // Our own canvas is ahead of the server's while we are drawing on it
         if (!canDraw) setDrawing(data.drawingData);
-        showDrawingPhase(data.currentTopic, data.wordHint);
-        startTimer(data.drawTimeRemaining);
+        showDrawingPhase(data.currentTopic, data.wordHint, data.drawTimeRemaining);
     }
 }
 
@@ -2242,8 +2706,10 @@ socket.on('leftLobby', () => {
     leaveToWelcomeScreen();
 });
 
-socket.on('becameHost', () => {
+socket.on('becameHost', (data) => {
     isHost = true;
+    customWordsInput.value = data.customWords.join('\n');
+    customWordsInput.placeholder = CUSTOM_WORDS_PLACEHOLDER;
     updateHostControls();
     addGameMessage('You are now the host!', 'info');
 });
@@ -2257,15 +2723,12 @@ socket.on('playerDisconnected', (data) => {
         message += ' (was drawing)';
     }
     addGameMessage(message, 'warning');
+    showProgress(data.progress);
     setPlayers(data.players);
 });
 
 socket.on('customWordsUpdated', (data) => {
-    // The server refuses "only custom words" with fewer than 3 distinct words
-    if (useCustomWordsOnly.checked && !data.useCustomWordsOnly) {
-        useCustomWordsOnly.checked = false;
-        showError('Add at least 3 different words to use only custom words');
-    }
+    updateCustomWordsWarning(data.words);
     showSaveStatus(customWordsStatus);
 });
 
@@ -2285,10 +2748,6 @@ socket.on('rateLimited', (data) => {
     addGameMessage(data.message, 'warning');
 });
 
-socket.on('antiCheese', (data) => {
-    addGameMessage(data.message, 'warning');
-});
-
 socket.on('kicked', (data) => {
     // Player was kicked from the lobby
     leaveToWelcomeScreen();
@@ -2297,6 +2756,7 @@ socket.on('kicked', (data) => {
 
 socket.on('playerKicked', (data) => {
     addGameMessage(`${data.playerName} was kicked from the lobby`, 'info');
+    showProgress(data.progress);
     setPlayers(data.players);
 });
 
@@ -2317,12 +2777,10 @@ socket.on('guessAttempt', (data) => {
 
 socket.on('wordPacksUpdated', (data) => {
     // With nothing selected the server falls back to its defaults: show them
-    const anyActive = group => group.some(btn => btn && btn.classList.contains('active'));
-    if (!anyActive([diffEasy, diffMedium, diffHard]) ||
-        !anyActive([catGeneral, catAnimals, catFood, catGaming, catAnime])) {
+    if (activeValues(difficultyBtns).length === 0 || activeValues(categoryBtns).length === 0) {
         applySettingsFromServer(data);
+        saveHostSettings();
     }
-    addSystemChatMessage(`Word packs updated! Difficulties: ${data.difficulties.join(', ')}. Categories: ${data.categories.join(', ')}.`, 'system');
 });
 
 socket.on('settingsChanged', (data) => {
@@ -2350,13 +2808,14 @@ socket.on('timerResync', (data) => {
 // Fault tolerance: Handle round skip notification
 socket.on('roundSkipped', (data) => {
     resetRoundState();
-    addGameMessage(`⚠️ Round skipped: ${data.reason}`, 'warning');
-    showLobby('Start Next Round', 'Waiting for host to start next round...');
+    addGameMessage(`⚠️ Turn skipped: ${data.reason}`, 'warning');
+    showLobby(true);
 });
 
 // Fault tolerance: Handle host change notification
 socket.on('hostChanged', (data) => {
     addGameMessage(`🔄 ${data.newHostName} is now the host`, 'info');
+    setPlayers(currentPlayers.map(p => ({ ...p, isHost: p.id === data.newHostId })));
     
     // The new host is told by becameHost; an interim host hands back control here
     if (isHost && data.newHostId !== myPlayerId) {
@@ -2370,6 +2829,7 @@ socket.on('playerReconnected', (data) => {
     // A muted player stays muted under their new id
     if (mutedPlayers.delete(data.previousId)) mutedPlayers.add(data.playerId);
     addGameMessage(`✅ ${data.playerName} reconnected`, 'info');
+    showProgress(data.progress);
     setPlayers(data.players);
 });
 
@@ -2380,11 +2840,15 @@ socket.on('gameStateResync', (data) => {
     addGameMessage('Game state synced with server', 'info');
 });
 
-// Close guess feedback (when guess is close but not correct)
+// Close guess feedback. Only we are told, and the guess goes back in the box to be corrected.
 socket.on('closeGuess', (data) => {
-    // Play a special sound for close guess
     playSound('reaction');
-    addSystemChatMessage(`🔥 ${data.playerName} is close!`, 'close-guess');
+    addSystemChatMessage(`🔥 "${data.guess}" is very close!`, 'close-guess');
+    shake(unifiedInput);
+    if (!unifiedInput.value) {
+        unifiedInput.value = data.guess;
+        if (document.activeElement === unifiedInput) unifiedInput.select();
+    }
 });
 
 // Emoji reaction handling
@@ -2396,6 +2860,7 @@ socket.on('emojiReaction', (data) => {
 
 // Fault tolerance: Request resync on visibility change (tab becomes active after being hidden for a while)
 document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) updateTitle(); // Stops the flashing
     if (document.hidden) {
         // Track when tab was hidden
         tabHiddenTime = Date.now();

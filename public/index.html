@@ -45,7 +45,7 @@
     <!-- Global settings (always visible, top right) -->
     <div class="global-settings">
         <div class="icon-slot help-slot">
-            <button id="helpBtn" class="btn-icon hidden" title="Help and shortcuts" aria-label="Help and shortcuts">?</button>
+            <button id="helpBtn" class="btn-icon" title="Help and shortcuts" aria-label="Help and shortcuts">?</button>
         </div>
         <div class="icon-slot">
             <button id="darkModeToggle" class="btn-icon" title="Toggle dark mode" aria-label="Toggle dark mode">🌙</button>
@@ -95,7 +95,7 @@
         <!-- Lobby Screen -->
         <div id="lobbyScreen" class="screen hidden">
             <div class="lobby-side">
-                <h2 class="ticket"><span class="ticket-label">Lobby code</span> <span id="lobbyIdDisplay"></span> <button id="copyLobbyBtn" class="btn-copy" title="Copy lobby code" aria-label="Copy lobby code">📋</button><button id="copyInviteBtn" class="btn btn-small hidden" title="Copy a link friends can open">Copy invite link</button></h2>
+                <h2 class="ticket"><span class="ticket-label">Lobby code</span> <span id="lobbyIdDisplay"></span> <button id="copyLobbyBtn" class="btn-copy" title="Copy lobby code" aria-label="Copy lobby code">📋</button><button id="copyInviteBtn" class="btn btn-small" title="Copy a link friends can open">Copy invite link</button></h2>
                 <div id="playersList" class="panel">
                     <h3>Players</h3>
                     <ul id="playersListItems"></ul>
@@ -104,17 +104,18 @@
 
             <div id="lobbySettings" class="lobby-settings panel hidden">
                 <h3>Game settings <span id="settingsViewMode" class="view-mode-label"></span></h3>
+                <p id="gameLength" class="game-length" role="status"></p>
                 <div class="settings-row">
                     <div class="setting-group">
                         <label for="roundsInput">Rounds</label>
-                        <div class="stepper"><button type="button" class="step-btn" data-step-for="roundsInput" data-step="-1" aria-label="Less">−</button><input type="number" id="roundsInput" min="1" max="20" value="3" step="1"><button type="button" class="step-btn" data-step-for="roundsInput" data-step="1" aria-label="More">+</button></div>
+                        <div class="stepper"><button type="button" class="step-btn" data-step-for="roundsInput" data-step="-1" aria-label="Less">−</button><input type="number" id="roundsInput" min="1" max="10" value="2" step="1"><button type="button" class="step-btn" data-step-for="roundsInput" data-step="1" aria-label="More">+</button></div>
                     </div>
                     <div class="setting-group">
                         <label for="drawTimeInput">Draw time (seconds)</label>
                         <div class="stepper"><button type="button" class="step-btn" data-step-for="drawTimeInput" data-step="-10" aria-label="Less">−</button><input type="number" id="drawTimeInput" min="30" max="300" value="90" step="1"><button type="button" class="step-btn" data-step-for="drawTimeInput" data-step="10" aria-label="More">+</button></div>
                     </div>
                     <div class="setting-group">
-                        <label for="maxHintsInput">Hints per round</label>
+                        <label for="maxHintsInput">Hints per turn</label>
                         <select id="maxHintsInput">
                             <option value="0">None</option>
                             <option value="1">1 hint</option>
@@ -142,6 +143,11 @@
                         <button type="button" id="catFood" class="toggle-btn" data-type="category" data-value="food">Food</button>
                         <button type="button" id="catGaming" class="toggle-btn" data-type="category" data-value="gaming">Gaming</button>
                         <button type="button" id="catAnime" class="toggle-btn" data-type="category" data-value="anime">Anime</button>
+                        <button type="button" id="catActions" class="toggle-btn active" data-type="category" data-value="actions">Doing Stuff</button>
+                        <button type="button" id="catAwkward" class="toggle-btn" data-type="category" data-value="awkward">Awkward Moments</button>
+                        <button type="button" id="catMovies" class="toggle-btn" data-type="category" data-value="movies">Movies &amp; Characters</button>
+                        <button type="button" id="catInternet" class="toggle-btn" data-type="category" data-value="internet">Internet &amp; Memes</button>
+                        <button type="button" id="catCursed" class="toggle-btn active" data-type="category" data-value="cursed">Cursed Combos</button>
                         </div>
                     </div>
                 </div>
@@ -149,12 +155,13 @@
                 <!-- Custom Words Section -->
                 <div class="custom-words-section">
                     <label for="customWordsInput" class="setting-label">Your own words (optional)</label>
-                    <textarea id="customWordsInput" placeholder="Enter custom words, one per line..." rows="3"></textarea>
+                    <textarea id="customWordsInput" placeholder="Enter custom words, one per line..." rows="2"></textarea>
                     <div class="custom-words-actions">
                         <label for="useCustomWordsOnly" class="check"><input type="checkbox" id="useCustomWordsOnly"> Use only custom words</label>
                         <span id="customWordsStatus" class="save-status hidden" role="status">✓ Saved</span>
                         <button id="saveCustomWordsBtn" class="btn btn-small">Save words</button>
                     </div>
+                    <p id="customWordsWarning" class="field-warning hidden" role="status"></p>
                 </div>
             </div>
 
@@ -247,12 +254,12 @@
                             </select>
                         </div>
                         <button id="gridToggleBtn" class="tool-btn" title="Grid (G)" aria-label="Toggle grid"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg></button>
-                        <button id="undoBtn" class="tool-btn" title="Undo (Ctrl+Z)" aria-label="Undo"><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg></button>
-                        <button id="redoBtn" class="tool-btn hidden" title="Redo (Ctrl+Y)" aria-label="Redo"><svg class="icon" aria-hidden="true"><use href="#i-redo"/></svg></button>
-                        <button id="clearCanvasBtn" class="tool-btn" title="Clear canvas" aria-label="Clear canvas"><svg class="icon" aria-hidden="true"><use href="#i-clear"/></svg></button>
+                        <button id="undoBtn" class="tool-btn" title="Undo (Ctrl+Z)" disabled aria-label="Undo"><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg></button>
+                        <button id="redoBtn" class="tool-btn" title="Redo (Ctrl+Y)" disabled aria-label="Redo"><svg class="icon" aria-hidden="true"><use href="#i-redo"/></svg></button>
+                        <button id="clearCanvasBtn" class="tool-btn" title="Clear canvas (C)" aria-label="Clear canvas"><svg class="icon" aria-hidden="true"><use href="#i-clear"/></svg></button>
                     </div>
                     <div class="tool-group sliders">
-                        <label class="slider-row" title="Brush size (1-9)"><svg class="icon" aria-hidden="true"><use href="#i-size"/></svg><input type="range" id="brushSize" min="1" max="50" value="3" aria-label="Brush size"><span id="brushSizeValue">3</span></label>
+                        <label class="slider-row" title="Brush size (1-9, [ and ])"><svg class="icon" aria-hidden="true"><use href="#i-size"/></svg><input type="range" id="brushSize" min="1" max="50" value="3" aria-label="Brush size"><span id="brushSizeValue">3</span></label>
                         <label class="slider-row" title="Opacity"><svg class="icon" aria-hidden="true"><use href="#i-opacity"/></svg><input type="range" id="brushOpacity" min="10" max="100" value="100" aria-label="Opacity"><span id="brushOpacityValue">100%</span></label>
                     </div>
                 </div>
@@ -265,7 +272,7 @@
                     <div id="chatMessages" class="chat-messages" role="log" aria-live="polite"></div>
                     <button id="newMessagesPill" class="new-messages-pill hidden" type="button">New messages</button>
                     <div id="unifiedInputContainer" class="chat-input">
-                        <input type="text" id="unifiedInput" placeholder="Type a message or guess..." maxlength="200" aria-label="Guess or message" autocomplete="off" enterkeyhint="send">
+                        <input type="text" id="unifiedInput" placeholder="Type a message..." maxlength="200" aria-label="Guess or message" autocomplete="off" enterkeyhint="send">
                         <button id="sendUnifiedBtn" class="btn btn-primary btn-small">Send</button>
                     </div>
                 </div>
@@ -300,10 +307,11 @@
                 <ul id="finalScoresList"></ul>
             </div>
             <div class="round-end-actions">
-                <button id="newRoundBtn" class="btn btn-primary btn-big">Start New Round</button>
-                <p class="wait-note">Waiting for the host to start the next round</p>
+                <button id="newRoundBtn" class="btn btn-primary btn-big">Start now</button>
+                <p class="wait-note">Waiting for the host to start the next turn</p>
                 <p id="nextRoundStatus" class="next-round-status hidden" role="status"></p>
                 <button id="pauseNextRoundBtn" class="btn hidden" type="button">Pause</button>
+                <button id="leaveRoundEndBtn" class="btn btn-quiet" type="button">Leave</button>
             </div>
         </div>
 
@@ -320,9 +328,11 @@
                     <div id="podiumThird" class="podium-place third"></div>
                 </div>
             </div>
+            <ol id="gameEndRest" class="rest-list hidden" aria-label="Other players"></ol>
             <div class="round-end-actions">
                 <button id="backToLobbyBtn" class="btn btn-primary btn-big">Back to Lobby</button>
                 <p class="wait-note">Waiting for the host to head back to the lobby</p>
+                <button id="leaveGameEndBtn" class="btn btn-quiet" type="button">Leave</button>
             </div>
         </div>
 
@@ -345,18 +355,41 @@
 
     <!-- Help: opened with showModal(); the close button needs no script -->
     <dialog id="helpDialog" class="help-dialog panel" aria-labelledby="helpTitle">
-        <h2 id="helpTitle">Shortcuts</h2>
-        <p>These work while you are drawing.</p>
+        <h2 id="helpTitle">How to play</h2>
+        <ul class="how-to">
+            <li>Everyone draws once per round.</li>
+            <li>Guess the word from the drawing. Faster guesses score more.</li>
+            <li>Drawing? You score for every player who gets it.</li>
+        </ul>
+        <div class="shortcuts">
+        <h3>Shortcuts</h3>
         <dl class="shortcut-list">
+            <div><dt><kbd>Enter</kbd></dt><dd>Type a guess</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Stop typing</dd></div>
             <div><dt><kbd>P</kbd></dt><dd>Pen</dd></div>
             <div><dt><kbd>E</kbd></dt><dd>Eraser</dd></div>
             <div><dt><kbd>F</kbd></dt><dd>Fill bucket</dd></div>
             <div><dt><kbd>I</kbd></dt><dd>Pick a colour</dd></div>
-            <div><dt><kbd>G</kbd></dt><dd>Show or hide the grid</dd></div>
+            <div><dt><kbd>G</kbd></dt><dd>Grid</dd></div>
             <div><dt><kbd>1</kbd> to <kbd>9</kbd></dt><dd>Brush size</dd></div>
+            <div><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>Smaller, bigger</dd></div>
             <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd></div>
+            <div><dt><kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>Redo</dd></div>
+            <div><dt><kbd>C</kbd></dt><dd>Clear</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>This help</dd></div>
         </dl>
+        </div>
         <form method="dialog"><button class="btn btn-primary">Got it</button></form>
+    </dialog>
+
+    <!-- "Are you sure?" for leaving, kicking and ending the game: see askConfirm() -->
+    <dialog id="confirmDialog" class="help-dialog confirm-dialog panel" aria-labelledby="confirmTitle" aria-describedby="confirmText">
+        <h2 id="confirmTitle"></h2>
+        <p id="confirmText"></p>
+        <form method="dialog" class="confirm-actions">
+            <button class="btn" value="" autofocus>Cancel</button>
+            <button id="confirmOkBtn" class="btn btn-danger" value="ok"></button>
+        </form>
     </dialog>
 
     <script src="/socket.io/socket.io.js"></script>

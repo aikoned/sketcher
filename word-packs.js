@@ -60,7 +60,7 @@ const wordPacks = {
             Corn on the Cob, Baked Potato, Mashed Potatoes, Thanksgiving Turkey, Gummy Bears, Jelly Beans, Pickle, Olive, Garlic,
             Ginger, Cauliflower, Eggplant, Blender, Microwave, Toaster, Frying Pan, Chopsticks, Rolling Pin, Food Truck,
             Ice Cream Truck, Lunchbox, Barbecue, Cereal`),
-        hard: list(`Burnt Toast, Moldy Bread, Dropped Ice Cream, Pineapple on Pizza, Hair in the Soup, Fly in the Soup, All You Can Eat Buffet,
+        hard: list(`Burnt Toast, Moldy Bread, Dropped Ice Cream, Pineapple on Pizza, Hair in the Soup, Fly in the Soup, Buffet,
             Hot Dog Eating Contest, Midnight Snack, Breakfast in Bed, Airplane Food, School Lunch, Food Coma, Expired Milk,
             Stealing a Fry, Last Slice of Pizza, Spilled Coffee, Burnt Dinner, Cooking Show, Angry Chef, Pizza Delivery,
             Drive Through, Candlelit Dinner, Picnic, Food Poisoning, Bad Breath, Spicy Food Challenge, Spaghetti and Meatballs,
@@ -103,13 +103,13 @@ const wordPacks = {
             Nezuko, One Piece, Going Merry, Chopper, Light Yagami, Edward Elric, Ash Ketchum, Team Rocket, Sailor Scouts,
             Cowboy Bebop, Evangelion, Gundam, Akira Bike, Speed Racer, Yu-Gi-Oh, Digimon, Beyblade, Rasengan, Sharingan, Kakashi,
             Magical Girl, Pirate Crew, Butler, Maid Cafe, Class President, Transfer Student, Evil Twin, Old Master, Masked Hero, Cosplayer`),
-        hard: list(`Naruto Run, Power Up Scream, Late for School with Toast, Tripping into Someone, Rooftop Lunch, Beach Episode,
+        hard: list(`Naruto Run, Power Up Scream, Late for School, Tripping into Someone, Rooftop Lunch, Beach Episode,
             Hot Spring Episode, Training Montage, Tragic Flashback, Power of Friendship, Final Form, Talking During a Fight,
             Hero Pose, Transformation Scene, Dramatic Wind, Glasses Glint, Villain Laugh, Falling Petals, Confession Under a Tree,
             Umbrella for Two, Love Triangle, Crying Waterfall Tears, Anger Vein, Soul Leaving the Body, Giant Hammer, Running at Sunset,
             Sword Clash, Standing in the Rain, School Festival, Summer Festival, Sports Tournament, Cooking Battle, Mech Pilot,
             Reborn in Another World, Hit by a Truck, Summoning Ritual, Sealed Demon, Body Swap, Giant Monster Attack,
-            Screaming Attack Names, Dodging in Slow Motion, Surprise Betrayal, Walking Away from an Explosion, Secret Identity,
+            Screaming Attack Names, Dodging in Slow Motion, Surprise Betrayal, Cool Explosion Walk, Secret Identity,
             Eating Ramen, Fan Club, Binge Watching, Tournament Arc, Filler Episode, Sleeping in Class`)
     },
     actions: {
@@ -122,7 +122,7 @@ const wordPacks = {
             Doing the Splits, Playing Air Guitar, Whispering, Tiptoeing, Eavesdropping, Pickpocketing, Hitchhiking, Knitting, Meditating`),
         hard: list(`Assembling Furniture, Parallel Parking, Folding a Fitted Sheet, Killing a Spider, Changing a Diaper,
             Untangling Headphones, Looking for Keys, Pulling an All Nighter, Pretending to Work, Holding in a Sneeze, Waiting in Line,
-            Missing the Bus, Chasing the Ice Cream Truck, Opening a Stubborn Jar, Walking into a Glass Door, Slipping on Ice,
+            Missing a Flight, Chasing a Bus, Opening a Stubborn Jar, Walking into a Glass Door, Slipping on Ice,
             Getting a Sunburn, Singing in the Shower, Crowd Surfing, Sneaking Out, Photobombing, Proposing, Catching the Bouquet,
             Giving a Speech, Failing a Driving Test, Losing a Tooth, Popping a Pimple, Clogging the Toilet, Playing Dead,
             Milk Out of the Nose, Digging Your Own Grave, Hugging a Cactus, Teaching Grandma to Text, Running from a Bee, Skipping Leg Day`)
@@ -131,14 +131,14 @@ const wordPacks = {
         easy: list(`Fart, Burp, Wedgie, Pimple, Sweaty Armpits, Toilet Paper Shoe, Stinky Feet, Hairy Legs, Nose Picking, Drool, Bad Tattoo,
             Hiccups, Unibrow, Bald Spot, Earwax, Plumbers Crack, Fly Down, Messy Hair, Ripped Pants, Food in Teeth, Mismatched Socks,
             Snot Bubble, Fake Smile, Bedhead, Tiny Towel`),
-        medium: list(`Fart in an Elevator, Limp Handshake, Failed High Five, Double Chin Selfie, Matching Outfits, Zoom Call with No Pants,
+        medium: list(`Fart in an Elevator, Limp Handshake, Failed High Five, Double Chin Selfie, Matching Outfits, No Pants Zoom Call,
             Stuck in a Doorway, Third Wheel, Sunglasses Tan, Skirt in Underwear, Embarrassing Dad, Bad Karaoke, Bathroom Line,
             No Toilet Paper, Clingy Ex, Nosy Neighbor, Close Talker, Loud Chewer, Crying at a Movie, Spinach Smile, Bad Toupee,
             Wrong Bathroom, Broken Chair, Spit Take, Awkward Hug`),
         hard: list(`Waving at a Stranger, Calling the Teacher Mom, Texting the Wrong Person, Forgetting Someones Name, Liking an Old Photo,
-            Walking the Same Way, Saying You Too to the Waiter, Laughing at a Funeral, Phone Ringing in Class, Parents Meeting,
-            Happy Birthday Being Sung to You, Running into an Ex, Walking in on Someone, Pushing a Pull Door, Stomach Growling in Silence,
-            Sitting on a Wet Seat, Bird Poop on Head, Falling Asleep on a Stranger, Card Declined, Microphone Left On,
+            Walking the Same Way, Spilling on the Waiter, Laughing at a Funeral, Phone Ringing in Class, Parents Meeting,
+            Birthday Song, Running into an Ex, Walking in on Someone, Pushing a Pull Door, Growling Stomach,
+            Sitting on a Wet Seat, Bird Poop on Head, Sleeping on a Stranger, Card Declined, Microphone Left On,
             Accidental Reply All, Dad at the Disco, Naked in a Dream, Tripping Up the Stairs, Holding the Wrong Hand`)
     },
     movies: {
@@ -150,7 +150,7 @@ const wordPacks = {
             Genie, Ursula, Cinderella, Snow White, Sleeping Beauty, Rapunzel, Ratatouille, Kung Fu Panda, Patrick Star, Squidward,
             Mr Bean, Gollum, Chewbacca, Indiana Jones, Rocky`),
         hard: list(`Jurassic Park, Home Alone, The Matrix, Back to the Future, Free Willy, Finding Nemo, The Lion King, Beauty and the Beast,
-            Charlie and the Chocolate Factory, Star Wars, Lord of the Rings, Pirates of the Caribbean, Up House, The Hunger Games,
+            Chocolate Factory, Star Wars, Lord of the Rings, Pirates of the Caribbean, Up House, The Hunger Games,
             Stranger Things, Squid Game, Wizard of Oz, Night at the Museum, Snakes on a Plane, Sharknado, Cast Away, Inception,
             Forrest Gump, Mission Impossible, James Bond, Honey I Shrunk the Kids, The Little Mermaid, Lady and the Tramp,
             I Am Your Father, King of the World, Car Chase, Plot Twist, Movie Trailer, Red Carpet, Popcorn Thief`)
@@ -172,7 +172,7 @@ const wordPacks = {
             Ghost on a Bike, Hot Dog Car, Snail with a Jetpack, Pig with Wings, Toilet Throne, Burger with Teeth, Frog in a Top Hat,
             Muscular Carrot, Crying Onion`),
         medium: list(`Shark in a Bathtub, Haunted Toaster, Grandma on a Motorcycle, Penguin in the Desert, Pigeon Boss, Cow Abduction,
-            T Rex Doing Push Ups, Vampire at the Dentist, Giraffe in a Convertible, Zombie Ballerina, Skeleton on a Date,
+            T Rex Push Ups, Vampire at the Dentist, Giraffe in a Convertible, Zombie Ballerina, Skeleton on a Date,
             Octopus Drummer, Snowman in a Sauna, Werewolf at the Barber, Knight on a Scooter, Pirate Baby, Shrimp Lifting Weights,
             Cat Lawyer, Dog Driving a Bus, Horse on a Treadmill, Mermaid on Roller Skates, Possessed Doll, Goose with a Knife,
             Sloth Racing, Wizard on Wifi`),
@@ -180,7 +180,7 @@ const wordPacks = {
             Aliens Playing Poker, Dinosaur Birthday Party, Cannibal Gingerbread Man, Banana Police Chase, Cats Taking Over the World,
             Dolphin Riding a Human, Fish Walking a Dog, Duck Mafia, Pizza Funeral, Chicken Crossing the Road, Medusa at the Salon,
             Ghost Afraid of People, Snowman Family Barbecue, Trees Hugging a Hippie, Sharks Watching Humans, Monkey Performing Surgery,
-            Toilet Eating a Man, Grandma Wrestling a Bear, Cloud Going to the Bathroom, Vegetables Eating a Person`)
+            Toilet Eating a Man, Grandma Wrestling a Bear, Cloud on the Toilet, Vegetables Eating a Person`)
     }
 };
 

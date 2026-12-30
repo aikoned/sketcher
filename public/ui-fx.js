@@ -216,9 +216,18 @@
         const previous = [...lastHint];
         const continuing = previous.length === chars.length;
         hint.setAttribute('role', 'img');
-        hint.setAttribute('aria-label', 'Word: ' + chars.map(c => c === '_' ? 'blank' : c === ' ' ? ',' : c).join(' '));
-        hint.replaceChildren(...chars.map((ch, i) => {
-            if (ch === ' ') return el('span', 'letter-gap', ch);
+        // Word lengths as in a crossword: "(3 5)", or "(6-3)" for a hyphenated word
+        const lengths = hint.textContent.trim().split(/\s+/)
+            .map(word => word.replace(/[^\p{P}]|_/gu, 'x').replace(/x+/g, run => run.length).replace(/[^\d-]/g, '')).join(' ');
+        hint.setAttribute('aria-label', `Word (${lengths} letters): ` + chars.map(c => c === '_' ? 'blank' : c === ' ' ? ',' : c).join(' '));
+        hint.classList.toggle('long', chars.length > 18);
+        const count = el('span', 'letter-count', `(${lengths})`);
+        const words = [el('span', 'letter-word')]; // Long topics wrap between words
+        chars.forEach((ch, i) => {
+            if (ch === ' ') {
+                words.push(el('span', 'letter-gap', ch), el('span', 'letter-word'));
+                return;
+            }
             const tile = el('span', 'letter-tile', ch);
             if (ch !== '_') tile.classList.add('revealed');
             if (ch !== '_' && !/[\p{L}\p{N}]/u.test(ch)) tile.classList.add('punct');
@@ -229,8 +238,9 @@
                 animate(tile, [{ transform: 'rotateX(90deg) scale(1.6)' }, { transform: 'scale(1.5)', offset: .4 }, { transform: 'none' }],
                     { duration: 500, easing: SPRING });
             }
-            return tile;
-        }));
+            words[words.length - 1].append(tile);
+        });
+        hint.replaceChildren(...words, count);
         lastHint = chars.join('');
     });
 
@@ -392,7 +402,7 @@
     });
 
     /* Round end and podium ------------------------------------------------ */
-    watch($('finalScoresList'), CHILDREN, list => {
+    for (const id of ['finalScoresList', 'gameEndRest']) watch($(id), CHILDREN, list => {
         [...list.children].forEach((li, i) => {
             if (li.querySelector('.fx-face')) return;
             const match = /^(\d+)(\. )(.*)(: )(-?\d+ pts)$/s.exec(li.textContent);
@@ -419,13 +429,6 @@
         }
         podiumShown = visible(screen);
     });
-
-    const replayBtn = $('playReplayBtn');
-    const replayFrame = document.querySelector('.replay-frame');
-    if (replayBtn && replayFrame) {
-        watch(replayBtn, { attributes: true, attributeFilter: ['disabled'] }, () => { if (replayBtn.disabled) replayFrame.classList.add('played'); });
-        watch($('roundEndScreen'), CLASS, screen => { if (!visible(screen)) replayFrame.classList.remove('played'); });
-    }
 
     /* Toasts -------------------------------------------------------------- */
     watch($('gameMessages'), CHILDREN, box => {

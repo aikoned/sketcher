@@ -2,33 +2,40 @@
 A multiplayer drawing guessing game
 
 ## Overview
-Sketcher is a real-time multiplayer web game where players take turns drawing and guessing topics. One player (the sketcher) is randomly selected to draw while others compete to guess what they're drawing. The faster you guess correctly, the more points you earn!
+Sketcher is a real-time multiplayer web game where players take turns drawing and guessing topics. One player (the sketcher) draws while the others compete to guess what it is. Everyone draws once per round. The faster you guess correctly, the more points you earn!
 
 ## Features
-- **Multiplayer Lobbies**: Create or join game lobbies with unique codes
-- **Random Sketcher Selection**: Fair random selection of who draws each round
-- **Topic Choices**: Sketcher gets 3 random topics to choose from
+- **Multiplayer Lobbies**: Create a lobby and share its code or an invite link
+- **Fair Rounds**: Every player draws once per round, in a random order (1 to 10 rounds, 2 by default)
+- **Topic Choices**: Sketcher gets 3 topics and 15 seconds to choose; after that one is picked for them
+- **Automatic Turns**: The next turn starts by itself after 10 seconds; the host can pause it or start early
+- **Word Packs**: 10 categories in 3 difficulties, plus your own words, with no repeats within a game
+- **Forgiving Guesses**: Capitals, accents, spaces, punctuation and "a/an/the" don't matter, and common alternatives count. A near miss tells only the player who guessed it
 - **Real-time Drawing**: All players see the drawing as it happens
 - **Competitive Scoring**: 
   - Guessers earn points based on speed and order (100pts for first, decreasing by 20pts per position)
   - Bonus 20pts for guesses within 30 seconds
   - Sketcher earns 25pts per correct guess
-- **Drawing Tools**: Color picker, adjustable brush size, clear canvas
+- **Drawing Tools**: Pen, eraser, fill, shapes, color picker, opacity, grid, undo and redo (including clear)
+- **Keyboard Shortcuts**: Press `?` in the game for the list
+- **Replays**: Watch a drawing again after each turn, or save it as a picture
+- **Reconnecting**: Rejoin after a dropped connection or a refresh with your score and your turn kept
+- **Remembered Settings**: The host's game settings and custom words are saved in their browser
 - **Responsive Design**: Works on desktop and mobile devices
 
 ## How to Play
 1. Enter your name on the welcome screen
-2. Create a new lobby or join an existing one with a lobby code
-3. Wait for at least 2 players, then the host starts the game
+2. Create a new lobby, or join one with a lobby code or an invite link
+3. Once there are at least 2 players, the host picks the settings and starts the game
 4. If you're the sketcher:
-   - Choose one of 3 random topics
+   - Choose one of 3 topics
    - Draw it using the canvas tools
    - Earn points when others guess correctly
 5. If you're a guesser:
    - Watch the drawing and type your guesses
    - The faster you guess correctly, the more points you earn
-6. After everyone guesses or the round ends, see the final scores
-7. Start a new round to play again!
+6. The turn ends when everyone has guessed or time runs out. The next player then draws
+7. A round is over once everyone has drawn. After the last round, the podium shows who won
 
 ## Installation & Setup
 
@@ -53,6 +60,14 @@ The server runs on port 3000 by default. You can change this by setting the PORT
 PORT=8080 npm start
 ```
 
+Other optional environment variables:
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `CHOICE_SECONDS` | 15 | Time the sketcher has to choose a topic |
+| `NEXT_TURN_SECONDS` | 10 | Break between turns |
+| `ALLOWED_ORIGINS` | same origin only | Comma-separated list of other origins allowed to connect |
+
 ## Technology Stack
 - **Backend**: Node.js, Express, Socket.io
 - **Frontend**: HTML5, CSS3, JavaScript (vanilla)
@@ -63,11 +78,16 @@ PORT=8080 npm start
 ```
 Sketcher/
 ├── server.js           # Backend server and game logic
+├── word-packs.js       # Topics by category and difficulty, and accepted alternatives
 ├── package.json        # Dependencies and scripts
 ├── public/
 │   ├── index.html     # Main HTML structure
 │   ├── style.css      # Styling and animations
-│   └── game.js        # Client-side game logic
+│   ├── game.js        # Client-side game logic
+│   ├── ui-fx.js       # Avatars, animations and other visual effects
+│   ├── doodles.svg    # Background pattern
+│   ├── favicon.svg
+│   └── fonts/         # Self-hosted fonts and their licenses
 └── README.md          # This file
 ```
 
@@ -79,7 +99,18 @@ Sketcher/
 - Proper disconnection handling
 
 ## Topics Available
-The game includes 40 different topics to draw including: Cat, Dog, House, Tree, Car, Flower, Sun, Moon, Mountain, Beach, Pizza, Hamburger, Ice Cream, Rainbow, Butterfly, Fish, Bird, Elephant, Castle, Robot, Rocket, Guitar, Piano, Camera, Book, Computer, Phone, Watch, Glasses, Hat, Shoe, Chair, Table, Cup, Bottle, Umbrella, Balloon, Clock, Key, and Heart.
+The game includes about 1,300 topics in `word-packs.js`, each split into easy, medium and hard:
+
+- **General**, **Animals**, **Food**, **Gaming**, **Anime**
+- **Doing Stuff**: actions
+- **Awkward Moments**: everyday embarrassments
+- **Movies & Characters**
+- **Internet & Memes**
+- **Cursed Combos**: things that should not go together
+
+New lobbies start with General, Doing Stuff and Cursed Combos on easy and medium. The host can change that, add their own words, or play with only their own words (at least 3 are needed).
+
+To add topics, edit the lists in `word-packs.js`. Other spellings or names to accept go in `wordAliases` in the same file.
 
 ## Contributing
 This is a learning project demonstrating real-time multiplayer game development with WebSockets. Feel free to fork and extend it with new features!
