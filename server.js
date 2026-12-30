@@ -39,6 +39,20 @@ const MAX_DRAWING_ACTIONS = 50000; // Enough for a 300s round drawn non-stop
 const MAX_COORDINATE = 5000; // Strokes may run off the 800x600 canvas; clients clip them
 const SHAPE_TYPES = ['rectangle', 'circle', 'line', 'triangle', 'arrow', 'star'];
 
+// Avatars: one of these faces (the ids in public/ui-fx.js), or a doodle. A doodle is a list of
+// strokes, each [colour, brush, x1, y1, x2, y2, ...] in whole numbers, so 5 KB at the very most.
+const AVATAR_IDS = ['sunny', 'cyclops', 'cat', 'ghost', 'robot', 'toast', 'frog', 'pirate', 'octopus', 'alien', 'cloud', 'pencil'];
+const DOODLE_COLORS = 8;
+const DOODLE_BRUSHES = 3;
+const DOODLE_GRID = 128; // Coordinates run from 0 to 127
+const MAX_DOODLE_STROKES = 40;
+const MAX_DOODLE_POINTS = 600;
+
+// Things players throw at the drawing. Never stored: they are not part of it.
+const THROW_ITEMS = ['tomato', 'rose', 'confetti'];
+const THROWS_PER_TURN = 10;
+const THROW_COOLDOWN_MS = 600;
+
 const DIFFICULTIES = ['easy', 'medium', 'hard'];
 const CATEGORIES = Object.keys(wordPacks);
 const DEFAULT_DIFFICULTIES = ['easy', 'medium'];
@@ -207,9 +221,11 @@ function createLobby(lobbyId, hostId) {
         hostId: hostId,
         returningHostId: null, // Host who dropped and gets the role back if they reconnect in time
         players: new Map(),
+        doodleCount: 0, // Numbers the doodle avatars
         gameState: 'waiting', // waiting, choosing, drawing, finished
         gameActive: false, // True from the first turn until the game ends or returns to the lobby
         currentSketcherId: null,
+        sketcherName: '', // Kept for the end of the turn, in case they leave
         currentTopic: null,
         topicChoices: [],
         usedWords: new Set(), // Normalized words already offered in this game
@@ -233,6 +249,7 @@ function createLobby(lobbyId, hostId) {
         currentHint: '', // Current hint state
         revealedIndices: [], // Indices of revealed letters
         maxHints: 3, // Maximum hints per round (0 = no hints)
+        throwStuff: true, // Whether guessers may throw things at the drawing
         customWords: [], // Custom words added by host
         useCustomWordsOnly: false, // Whether to use only custom words
         // Word pack settings
@@ -260,11 +277,43 @@ function uniquePlayerName(lobby, name) {
     return candidate;
 }
 
-function addPlayer(lobby, socket, name) {
+// A clean avatar from client data: a face id, a list of strokes, or null (the name decides)
+function parseAvatar(avatar) {
+    if (AVATAR_IDS.includes(avatar)) return avatar;
+    if (!Array.isArray(avatar) || avatar.length === 0 || avatar.length > MAX_DOODLE_STROKES) return null;
+    
+    const isBelow = (value, limit) => Number.isInteger(value) && value >= 0 && value < limit;
+    let points = 0;
+    for (const stroke of avatar) {
+        if (!Array.isArray(stroke) || stroke.length < 4 || stroke.length % 2 !== 0) return null;
+        points += (stroke.length - 2) / 2;
+        if (points > MAX_DOODLE_POINTS) return null;
+        const [color, brush, ...coordinates] = stroke;
+        if (!isBelow(color, DOODLE_COLORS) || !isBelow(brush, DOODLE_BRUSHES)) return null;
+        if (!coordinates.every(value => isBelow(value, DOODLE_GRID))) return null;
+    }
+    return avatar;
+}
+
+// Player lists only name a doodle ("doodle:3"). Its strokes are sent once to those already in the
+// lobby, and to everyone who joins or rejoins later.
+function lobbyDoodles(lobby) {
+    return Object.fromEntries(Array.from(lobby.players.values())
+        .filter(p => p.doodle)
+        .map(p => [p.avatar, p.doodle]));
+}
+
+function addPlayer(lobby, socket, name, requestedAvatar) {
+    const parsed = parseAvatar(requestedAvatar);
+    const doodle = Array.isArray(parsed) ? parsed : null;
     const player = {
         id: socket.id,
         rejoinToken: crypto.randomUUID(), // Secret: proves identity on rejoin, never broadcast
         name: uniquePlayerName(lobby, name),
+        avatar: doodle ? `doodle:${++lobby.doodleCount}` : parsed,
+        doodle: doodle,
+        avatarResetUnseen: false, // The host reset the doodle while this player was away
+        throwsLeft: 0,
         score: 0,
         hasGuessed: false,
         hasDrawn: false, // This round. The player object survives a rejoin, so this does too
@@ -272,6 +321,7 @@ function addPlayer(lobby, socket, name) {
         turnOrder: 0, // Place in this round's shuffled order
         disconnected: false
     };
+    if (doodle) io.to(lobby.id).emit('avatarDoodle', { avatar: player.avatar, strokes: doodle });
     lobby.players.set(socket.id, player);
     socket.join(lobby.id);
     socket.lobbyId = lobby.id;
@@ -280,8 +330,8 @@ function addPlayer(lobby, socket, name) {
 
 // Player list that is safe to send to clients
 function publicPlayers(lobby) {
-    return Array.from(lobby.players.values()).map(({ id, name, score, hasGuessed, disconnected }) => ({
-        id, name, score, hasGuessed, disconnected, isHost: id === lobby.hostId
+    return Array.from(lobby.players.values()).map(({ id, name, avatar, score, hasGuessed, disconnected }) => ({
+        id, name, avatar, score, hasGuessed, disconnected, isHost: id === lobby.hostId
     }));
 }
 
@@ -294,6 +344,7 @@ function lobbySettings(lobby) {
         rounds: lobby.totalRounds,
         drawTime: lobby.drawTime,
         maxHints: lobby.maxHints,
+        throwStuff: lobby.throwStuff,
         difficulties: lobby.selectedDifficulties,
         categories: lobby.selectedCategories,
         customWordsCount: lobby.customWords.length,
@@ -310,6 +361,9 @@ function applyGameSettings(lobby, data) {
     }
     if (Number.isInteger(data.maxHints)) {
         lobby.maxHints = Math.min(Math.max(data.maxHints, 0), 10);
+    }
+    if (typeof data.throwStuff === 'boolean') {
+        lobby.throwStuff = data.throwStuff;
     }
 }
 
@@ -383,6 +437,7 @@ function startTurn(lobby) {
     lobby.turnInRound++;
     lobby.gameState = 'choosing';
     lobby.currentSketcherId = sketcher.id;
+    lobby.sketcherName = sketcher.name;
     lobby.currentTopic = null;
     lobby.topicChoices = pickTopics(lobby);
     lobby.nextTurnPaused = false;
@@ -395,6 +450,7 @@ function startTurn(lobby) {
     lobby.lastGuessTime.clear();
     lobby.players.forEach(player => {
         player.hasGuessed = false;
+        player.throwsLeft = THROWS_PER_TURN;
     });
     
     lobby.choiceDeadline = Date.now() + CHOICE_SECONDS * 1000;
@@ -433,7 +489,10 @@ function beginDrawing(lobby, topic, autoPicked = false) {
         wordHint: lobby.currentHint,
         drawTime: lobby.drawTime
     };
-    io.to(lobby.id).except(lobby.currentSketcherId).emit('topicSelected', payload);
+    io.to(lobby.id).except(lobby.currentSketcherId).emit('topicSelected', {
+        ...payload,
+        throwsLeft: lobby.throwStuff ? THROWS_PER_TURN : null
+    });
     io.to(lobby.currentSketcherId).emit('topicSelected', { ...payload, topic, autoPicked });
     
     startHintTimer(lobby);
@@ -549,6 +608,7 @@ function endTurn(lobby, forceEnd = false) {
     lobby.gameState = 'finished';
     lobby.lastTurnEnd = {
         topic: lobby.currentTopic,
+        sketcherName: lobby.sketcherName,
         guesses: lobby.guesses,
         ...roundProgress(lobby),
         replayData: lobby.drawingData
@@ -560,7 +620,7 @@ function publishTurnEnd(lobby, gameEnded) {
     lobby.gameActive = !gameEnded;
     lobby.lastTurnEnd.gameEnded = gameEnded;
     lobby.lastTurnEnd.scores = Array.from(lobby.players.values())
-        .map(p => ({ id: p.id, name: p.name, score: p.score }))
+        .map(p => ({ id: p.id, name: p.name, avatar: p.avatar, score: p.score }))
         .sort((a, b) => b.score - a.score);
     io.to(lobby.id).emit('roundEnded', lobby.lastTurnEnd);
     updateNextTurnTimer(lobby);
@@ -576,6 +636,7 @@ function endGame(lobby) {
     clearTurnTimers(lobby);
     lobby.lastTurnEnd = lobby.lastTurnEnd || {
         topic: null,
+        sketcherName: '',
         guesses: [],
         ...roundProgress(lobby),
         replayData: []
@@ -803,11 +864,12 @@ io.on('connection', (socket) => {
         } while (lobbyId.length !== 6 || lobbies.has(lobbyId));
         
         const lobby = createLobby(lobbyId, socket.id);
-        const player = addPlayer(lobby, socket, playerName);
+        const player = addPlayer(lobby, socket, playerName, data.avatar);
         
         socket.emit('lobbyCreated', {
             lobbyId: lobbyId,
             rejoinToken: player.rejoinToken,
+            doodles: lobbyDoodles(lobby),
             players: publicPlayers(lobby)
         });
     });
@@ -835,11 +897,12 @@ io.on('connection', (socket) => {
         }
         leaveCurrentLobby();
         
-        const player = addPlayer(lobby, socket, playerName);
+        const player = addPlayer(lobby, socket, playerName, data.avatar);
         
         socket.emit('lobbyJoined', {
             lobbyId: lobby.id,
             rejoinToken: player.rejoinToken,
+            doodles: lobbyDoodles(lobby),
             players: publicPlayers(lobby),
             settings: lobbySettings(lobby)
         });
@@ -986,7 +1049,8 @@ io.on('connection', (socket) => {
             difficulties: lobby.selectedDifficulties,
             categories: lobby.selectedCategories,
             drawingData: lobby.drawingData,
-            drawTimeRemaining: drawTimeRemaining(lobby)
+            drawTimeRemaining: drawTimeRemaining(lobby),
+            throwsLeft: lobby.throwStuff && !isSketcher ? player.throwsLeft : null
         };
     };
     
@@ -1153,6 +1217,29 @@ io.on('connection', (socket) => {
         removePlayer(lobby, data.playerId, 'playerKicked');
     });
     
+    // Swap a rude doodle for one of the ordinary faces (host only)
+    on('resetAvatar', (data) => {
+        const lobby = hostedLobby('reset avatars');
+        const player = lobby && lobby.players.get(data.playerId);
+        if (!player || !player.doodle) return;
+        
+        const previous = player.avatar;
+        player.avatar = AVATAR_IDS[crypto.randomInt(AVATAR_IDS.length)];
+        player.doodle = null;
+        player.avatarResetUnseen = player.disconnected;
+        const scores = lobby.lastTurnEnd ? lobby.lastTurnEnd.scores : [];
+        for (const row of scores) {
+            if (row.avatar === previous) row.avatar = player.avatar;
+        }
+        
+        io.to(player.id).emit('avatarReset', { avatar: player.avatar });
+        io.to(lobby.id).emit('avatarChanged', {
+            previous: previous,
+            avatar: player.avatar,
+            players: publicPlayers(lobby)
+        });
+    });
+    
     // Chat message
     on('chatMessage', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
@@ -1201,6 +1288,33 @@ io.on('connection', (socket) => {
             playerName: player.name,
             emoji: data.emoji
         });
+    });
+    
+    // Throw something at the drawing. Only passed on, so replays and rejoins never see it.
+    on('throwItem', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        if (!player || !lobby.throwStuff) return;
+        if (lobby.gameState !== 'drawing' || lobby.currentSketcherId === socket.id) return;
+        
+        if (!THROW_ITEMS.includes(data.item)) return;
+        if (!Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
+        if (data.x < 0 || data.x > 800 || data.y < 0 || data.y > 600) return;
+        
+        const now = Date.now();
+        if (player.throwsLeft <= 0 || now - (player.lastThrowTime || 0) < THROW_COOLDOWN_MS) return;
+        player.lastThrowTime = now;
+        player.throwsLeft--;
+        
+        const payload = {
+            playerId: socket.id,
+            playerName: player.name,
+            item: data.item,
+            x: Math.round(data.x),
+            y: Math.round(data.y)
+        };
+        socket.broadcast.to(lobby.id).emit('itemThrown', payload);
+        socket.emit('itemThrown', { ...payload, throwsLeft: player.throwsLeft });
     });
     
     // Leave lobby
@@ -1254,7 +1368,7 @@ io.on('connection', (socket) => {
                 socket.emit('rejoinFailed', { message: 'Game already in progress' });
                 return;
             }
-            player = addPlayer(lobby, socket, playerName);
+            player = addPlayer(lobby, socket, playerName, data.avatar);
         }
         
         // The original host gets the role back; anyone takes over from a host who is still gone
@@ -1270,10 +1384,13 @@ io.on('connection', (socket) => {
             lobbyId: lobby.id,
             rejoinToken: player.rejoinToken,
             isHost: isHost,
+            doodles: lobbyDoodles(lobby),
+            avatarReset: player.avatarResetUnseen ? player.avatar : null,
             settings: lobbySettings(lobby),
             customWords: isHost ? lobby.customWords : undefined,
             ...gameStateFor(lobby)
         });
+        player.avatarResetUnseen = false;
         if (lobby.gameState === 'finished' && lobby.lastTurnEnd) {
             socket.emit('roundEnded', lobby.lastTurnEnd);
         }

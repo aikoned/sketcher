@@ -49,10 +49,17 @@
      *   SketcherAvatars.ids                    every id, in picker order
      *   SketcherAvatars.render(element, id)    draw one into any element; it
      *                                          fills the element's own size
+     *   SketcherAvatars.renderFor(element, name, avatar)
+     *                                          the same, or the name's face if
+     *                                          the avatar is empty or unknown
      *   SketcherAvatars.idForName(name)        fallback for players with no pick
+     *   SketcherAvatars.replace(old, avatar)   swap one wherever it is on screen
+     *   SketcherAvatars.doodle                 limits and colours of doodles
      *
-     * To show a player's pick in the lists, set data-avatar="<id>" on the row
-     * (li or .podium-place) when rendering it; without it the name decides.
+     * An avatar is a face id, a doodle's list of strokes, or the key of a doodle
+     * in window.SketcherDoodles ("doodle:3"). To show a player's pick in the
+     * lists, set data-avatar="<id or key>" on the row (li, .podium-place or
+     * .chat-message) when rendering it; without it the name decides.
      * BODY is the character's main colour and can be re-tinted.
      */
     const EYES = (x1, x2, y) => `<circle cx="${x1}" cy="${y}" r="3.2" fill="INK" stroke="none"/><circle cx="${x2}" cy="${y}" r="3.2" fill="INK" stroke="none"/>`;
@@ -93,15 +100,77 @@
         element.dataset.avatarShown = known;
         return element;
     }
-    // Name fallback also varies the colour, so two "cat" players still differ
-    function renderFor(element, name, chosen) {
-        return chosen ? renderAvatar(element, chosen)
-            : renderAvatar(element, idForName(name), TINTS[(nameHash(name) >>> 9) % TINTS.length]);
+
+    // Doodles: strokes of [colour, brush, x1, y1, x2, y2, ...] on a square grid. The server
+    // enforces the same limits.
+    const DOODLE = Object.freeze({
+        colors: Object.freeze([INK, '#ff6b5e', '#ffd02e', '#5fcf6b', '#45b9f5', '#ff8fb8', '#9a5b34', '#ffffff']),
+        colorNames: Object.freeze(['Ink', 'Red', 'Yellow', 'Green', 'Blue', 'Pink', 'Brown', 'White']),
+        brushes: Object.freeze([4, 9, 20]),
+        grid: 128,
+        maxStrokes: 40,
+        maxPoints: 600
+    });
+    function isDoodle(strokes) {
+        const below = (value, limit) => Number.isInteger(value) && value >= 0 && value < limit;
+        return Array.isArray(strokes) && strokes.length > 0 && strokes.length <= DOODLE.maxStrokes &&
+            strokes.every(s => Array.isArray(s) && s.length >= 4 && s.length % 2 === 0 &&
+                below(s[0], DOODLE.colors.length) && below(s[1], DOODLE.brushes.length) &&
+                s.slice(2).every(value => below(value, DOODLE.grid))) &&
+            strokes.reduce((sum, s) => sum + (s.length - 2) / 2, 0) <= DOODLE.maxPoints;
+    }
+    // A smooth line through whole-number points
+    function strokePath(points) {
+        let d = `M${points[0]} ${points[1]}`;
+        if (points.length === 2) return d + 'h.01'; // A dot
+        for (let i = 2; i < points.length - 2; i += 2) {
+            d += `Q${points[i]} ${points[i + 1]} ${(points[i] + points[i + 2]) / 2} ${(points[i + 1] + points[i + 3]) / 2}`;
+        }
+        return d + `L${points[points.length - 2]} ${points[points.length - 1]}`;
+    }
+    function svg(tag, attributes, ...children) {
+        const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+        node.append(...children);
+        return node;
+    }
+    let clipCount = 0;
+    function renderDoodle(element, strokes) {
+        const clip = `fxClip${++clipCount}`;
+        const card = { x: 4, y: 4, width: 120, height: 120, rx: 30 };
+        element.replaceChildren(svg('svg', { viewBox: '0 0 128 128', fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' },
+            svg('clipPath', { id: clip }, svg('rect', card)),
+            svg('rect', { ...card, fill: '#ffffff' }),
+            svg('g', { 'clip-path': `url(#${clip})` }, ...strokes.map(([color, brush, ...points]) =>
+                svg('path', { d: strokePath(points), stroke: DOODLE.colors[color], 'stroke-width': DOODLE.brushes[brush] }))),
+            svg('rect', { ...card, stroke: INK, 'stroke-width': 6 })));
+        element.classList.add('fx-face');
+        element.dataset.avatarShown = 'doodle';
+        return element;
+    }
+
+    function renderFor(element, name, avatar) {
+        const strokes = Array.isArray(avatar) ? avatar : window.SketcherDoodles && window.SketcherDoodles.get(avatar);
+        if (isDoodle(strokes)) return renderDoodle(element, strokes);
+        if (Object.hasOwn(AVATARS, avatar)) return renderAvatar(element, avatar);
+        // The name also varies the colour, so two "cat" players still differ
+        return renderAvatar(element, idForName(name), TINTS[(nameHash(name) >>> 9) % TINTS.length]);
     }
     window.SketcherAvatars = Object.freeze({
         ids: AVATAR_IDS,
-        render: (element, id) => renderAvatar(element, id),
-        idForName
+        render: (element, avatar) => renderFor(element, '', avatar),
+        renderFor,
+        idForName,
+        replace(previous, avatar) {
+            for (const row of document.querySelectorAll('[data-avatar]')) {
+                if (row.dataset.avatar !== previous) continue;
+                row.dataset.avatar = avatar;
+                const shown = row.querySelector('.fx-face');
+                if (shown) pop(renderFor(shown, '', avatar));
+            }
+        },
+        doodle: DOODLE,
+        isDoodle
     });
     function face(name, chosen) {
         const node = el('span');
@@ -111,16 +180,6 @@
 
     const nameInput = $('playerNameInput');
     const myName = () => (sessionStorage.getItem('playerName') || (nameInput && nameInput.value) || '').trim();
-
-    const welcomeFace = $('fxWelcomeFace');
-    if (welcomeFace && nameInput) {
-        const show = () => renderFor(welcomeFace, nameInput.value);
-        nameInput.addEventListener('input', () => {
-            show();
-            animate(welcomeFace, [{ transform: 'scale(1.12, .84) translateY(6px)' }, { transform: 'none' }], { duration: 320, easing: SPRING });
-        });
-        show();
-    }
 
     /* Player lists ------------------------------------------------------- */
     const pop = node => animate(node, [
@@ -265,7 +324,7 @@
             note.classList.toggle('show', waiting);
             if (waiting) {
                 const named = /^(.*) is choosing/s.exec(text);
-                note.replaceChildren(face(named ? named[1] : text), el('span', '', text));
+                note.replaceChildren(face(named ? named[1] : text, sketcherInfo.dataset.avatar), el('span', '', text));
             }
         }
         markDrawing();
@@ -380,6 +439,9 @@
     // Big burst from the word when you get it; a small one on the row of anyone else
     let lastWin = null;
     watch($('chatMessages'), CHILDREN, log => {
+        for (const message of log.querySelectorAll('.chat-message[data-player-name]')) {
+            if (!message.querySelector('.fx-face')) message.prepend(face(message.dataset.playerName, message.dataset.avatar));
+        }
         const wins = log.querySelectorAll('.chat-message.correct-guess');
         const win = wins[wins.length - 1] || null;
         if (win && win !== lastWin) {

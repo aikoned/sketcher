@@ -8,7 +8,8 @@ const sounds = {
     roundEnd: null,
     timerWarning: null,
     reaction: null,
-    yourTurn: null
+    yourTurn: null,
+    splat: null
 };
 
 // Initialize sound effects
@@ -24,6 +25,7 @@ function initSounds() {
     sounds.timerWarning = createToneSound(440, 0.1, 'square', 0.2); // A4 beep
     sounds.reaction = createToneSound(880, 0.08, 'sine', 0.2); // Quick blip
     sounds.yourTurn = createChimeSound([659.25, 880, 1174.66], 0.25); // Rising: only for the sketcher
+    sounds.splat = createToneSound(150, 0.12, 'triangle', 0.35);
 }
 
 // Browsers limit the number of audio contexts, so all sounds share one
@@ -119,6 +121,7 @@ const lobbySettings = document.getElementById('lobbySettings');
 const roundsInput = document.getElementById('roundsInput');
 const drawTimeInput = document.getElementById('drawTimeInput');
 const maxHintsInput = document.getElementById('maxHintsInput');
+const throwStuffInput = document.getElementById('throwStuffInput');
 const settingsViewMode = document.getElementById('settingsViewMode');
 
 const topicChoices = document.getElementById('topicChoices');
@@ -166,6 +169,8 @@ const endGameBtn = document.getElementById('endGameBtn');
 const lagIndicator = document.getElementById('lagIndicator');
 const wordPackInfo = document.getElementById('wordPackInfo');
 const saveReplayBtn = document.getElementById('saveReplayBtn');
+const saveClipBtn = document.getElementById('saveClipBtn');
+const throwTray = document.getElementById('throwTray');
 
 const revealedTopic = document.getElementById('revealedTopic');
 const finalScoresList = document.getElementById('finalScoresList');
@@ -199,6 +204,8 @@ const playReplayBtn = document.getElementById('playReplayBtn');
 const speedBtns = document.querySelectorAll('.speed-btn');
 let replayCtx = replayCanvas ? replayCanvas.getContext('2d') : null;
 let lastReplayData = [];
+let lastReplayTopic = '';
+let lastReplayArtist = '';
 let replaySpeed = 1; // Default replay speed multiplier
 let replayTimer = null;
 
@@ -248,6 +255,11 @@ let gridCtx = null; // Grid canvas context
 let currentOpacity = 1.0; // Brush opacity (0-1)
 let mutedPlayers = new Set(); // Muted player IDs
 
+// Avatars. The one picked on the welcome screen is a face id, the strokes of a doodle, or null
+// to let the name decide. Player lists refer to doodles by key; the strokes are kept here.
+let myAvatar = null;
+window.SketcherDoodles = new Map();
+
 // Dark mode state
 let darkModeEnabled = false;
 
@@ -281,7 +293,7 @@ const LAG_THRESHOLD_POOR = 300; // ms
 let currentSketcherName = ''; // Track current sketcher's name
 
 const DEFAULT_SETTINGS = {
-    rounds: 2, drawTime: 90, maxHints: 3,
+    rounds: 2, drawTime: 90, maxHints: 3, throwStuff: true,
     difficulties: ['easy', 'medium'], categories: ['general', 'actions', 'cursed'],
     customWords: '', useCustomWordsOnly: false
 };
@@ -290,6 +302,9 @@ const TURN_BREAK_SECONDS = 10; // Between turns; only used to estimate the lengt
 
 // QOL: Load persistent settings from localStorage
 function loadPersistentSettings() {
+    try {
+        myAvatar = JSON.parse(localStorage.getItem('sketcher_avatar'));
+    } catch (e) { /* Unreadable: the name decides */ }
     try {
         const savedName = localStorage.getItem('sketcher_playerName');
         if (savedName && playerNameInput) {
@@ -350,6 +365,7 @@ function savePersistentSettings() {
         if (myPlayerName) {
             localStorage.setItem('sketcher_playerName', myPlayerName);
         }
+        localStorage.setItem('sketcher_avatar', JSON.stringify(myAvatar));
         localStorage.setItem('sketcher_recentColors', JSON.stringify(recentColors));
         localStorage.setItem('sketcher_brushSize', brushSize.value);
         if (brushOpacity) {
@@ -380,7 +396,7 @@ let tabHiddenTime = 0;
 // Event Listeners
 function createLobby() {
     const name = readPlayerName();
-    if (name) socket.emit('createLobby', { playerName: name });
+    if (name) socket.emit('createLobby', { playerName: name, avatar: myAvatar });
 }
 
 function joinLobby() {
@@ -390,7 +406,7 @@ function joinLobby() {
         showWelcomeError(`Lobby codes are ${LOBBY_CODE_LENGTH} letters and numbers`, lobbyIdInput);
         return;
     }
-    socket.emit('joinLobby', { playerName: name, lobbyId: lobbyIdInput.value });
+    socket.emit('joinLobby', { playerName: name, avatar: myAvatar, lobbyId: lobbyIdInput.value });
 }
 
 const LOBBY_CODE_LENGTH = 6;
@@ -488,25 +504,26 @@ if (hasKeyboard) {
 }
 
 startGameBtn.addEventListener('click', () => {
-    socket.emit('startGame', numberSettings());
+    socket.emit('startGame', basicSettings());
 });
 
-function numberSettings() {
+function basicSettings() {
     return {
         rounds: parseInt(roundsInput.value) || DEFAULT_SETTINGS.rounds,
         drawTime: parseInt(drawTimeInput.value) || DEFAULT_SETTINGS.drawTime,
-        maxHints: parseInt(maxHintsInput.value)
+        maxHints: parseInt(maxHintsInput.value),
+        throwStuff: throwStuffInput.value === 'on'
     };
 }
 
 // Emit settings updates when host changes them
 function emitSettingsUpdate() {
     if (!isHost) return;
-    socket.emit('updateGameSettings', numberSettings());
+    socket.emit('updateGameSettings', basicSettings());
     updateGameLength();
 }
 
-for (const input of [roundsInput, drawTimeInput, maxHintsInput]) {
+for (const input of [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput]) {
     input.addEventListener('change', () => {
         emitSettingsUpdate();
         saveHostSettings();
@@ -518,7 +535,7 @@ function saveHostSettings() {
     if (!isHost) return;
     try {
         localStorage.setItem('sketcher_hostSettings', JSON.stringify({
-            ...numberSettings(),
+            ...basicSettings(),
             difficulties: activeValues(difficultyBtns),
             categories: activeValues(categoryBtns),
             customWords: customWordsInput.value,
@@ -545,7 +562,7 @@ const CUSTOM_WORDS_PLACEHOLDER = customWordsInput.placeholder;
 // "5 players x 2 rounds = 10 turns, about 17 min"
 function updateGameLength() {
     const players = currentPlayers.filter(p => !p.disconnected).length;
-    const { rounds, drawTime } = numberSettings();
+    const { rounds, drawTime } = basicSettings();
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     if (players < 2) {
         gameLength.textContent = `Everyone draws ${rounds === 1 ? 'once' : rounds === 2 ? 'twice' : `${rounds} times`}`;
@@ -726,6 +743,52 @@ function saveReplayAsPNG() {
     downloadCanvas(finished.canvas);
 }
 
+// Save a time-lapse of the drawing (see clip.js). It works on its own copy of the drawing, so the
+// next turn can start in the meantime.
+let isSavingClip = false;
+
+saveClipBtn.addEventListener('click', async () => {
+    if (isSavingClip || lastReplayData.length === 0) return;
+    isSavingClip = true;
+    showClipProgress(0);
+    try {
+        const { blob, extension } = await SketcherClip.record({
+            actions: [...lastReplayData],
+            topic: lastReplayTopic,
+            artist: lastReplayArtist
+        }, showClipProgress);
+        downloadBlob(blob, `sketcher-clip-${Date.now()}.${extension}`);
+        addGameMessage(extension === 'png' ? "This browser can't record clips, so we saved a picture" : 'Clip saved!',
+            extension === 'png' ? 'warning' : 'info');
+    } catch (e) {
+        console.warn('Failed to save the clip:', e);
+        addGameMessage("Sorry, the clip couldn't be saved", 'warning');
+    }
+    isSavingClip = false;
+    updateClipButton();
+});
+
+function showClipProgress(progress) {
+    saveClipBtn.textContent = `Filming ${Math.round(progress * 100)}%`;
+    saveClipBtn.style.setProperty('--progress', progress);
+    updateClipButton();
+}
+
+// aria-disabled instead of disabled: the button keeps the keyboard focus while it works
+function updateClipButton() {
+    saveClipBtn.classList.toggle('is-filming', isSavingClip);
+    saveClipBtn.setAttribute('aria-disabled', isSavingClip || lastReplayData.length === 0);
+    if (!isSavingClip) saveClipBtn.textContent = 'Save clip';
+}
+
+function downloadBlob(blob, filename) {
+    const link = document.createElement('a');
+    link.download = filename;
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
 function saveDrawingAsPNG() {
     downloadCanvas(drawingCanvas);
 }
@@ -863,16 +926,20 @@ document.addEventListener('keydown', (e) => {
 // Help
 helpBtn.addEventListener('click', () => helpDialog.showModal());
 
-// Ask before doing something that can't be undone. Resolves to true if the player goes ahead.
-function askConfirm({ title, text, action }) {
+// Ask before doing something that can't be undone. Resolves to true if the player goes ahead, or
+// to 'other' if they choose the alternative.
+function askConfirm({ title, text, action, alternative = '' }) {
     document.getElementById('confirmTitle').textContent = title;
     document.getElementById('confirmText').textContent = text;
     document.getElementById('confirmOkBtn').textContent = action;
+    const otherBtn = document.getElementById('confirmOtherBtn');
+    otherBtn.textContent = alternative;
+    otherBtn.classList.toggle('hidden', !alternative);
     if (confirmDialog.open) confirmDialog.close('');
     confirmDialog.returnValue = '';
     confirmDialog.showModal();
     return new Promise(resolve => {
-        confirmDialog.addEventListener('close', () => resolve(confirmDialog.returnValue === 'ok'), { once: true });
+        confirmDialog.addEventListener('close', () => resolve({ ok: true, other: 'other' }[confirmDialog.returnValue] || false), { once: true });
     });
 }
 
@@ -890,13 +957,22 @@ for (const id of ['leaveLobbyBtn', 'leaveGameBtn', 'leaveRoundEndBtn', 'leaveGam
     document.getElementById(id).addEventListener('click', confirmLeave);
 }
 
+const hasDoodle = player => Boolean(player.avatar) && player.avatar.startsWith('doodle:');
+
 async function confirmKick(player) {
-    const agreed = await askConfirm({
+    const answer = await askConfirm({
         title: `Kick ${player.name}?`,
-        text: 'They will be removed from the lobby.',
-        action: 'Kick'
+        text: hasDoodle(player) ? 'They will be removed from the lobby. If only their doodle is the problem, you can replace it with an ordinary face.'
+            : 'They will be removed from the lobby.',
+        action: 'Kick',
+        alternative: hasDoodle(player) ? 'Reset doodle' : ''
     });
-    if (agreed) socket.emit('kickPlayer', { playerId: player.id });
+    if (answer === 'other') resetDoodle(player);
+    else if (answer) socket.emit('kickPlayer', { playerId: player.id });
+}
+
+function resetDoodle(player) {
+    socket.emit('resetAvatar', { playerId: player.id });
 }
 
 // Status indicators for save confirmations
@@ -947,7 +1023,7 @@ function updateCustomWordsWarning(savedWords) {
 
 // Settings visibility helpers
 function setSettingsEditable(editable) {
-    const inputs = [roundsInput, drawTimeInput, maxHintsInput, customWordsInput, useCustomWordsOnly];
+    const inputs = [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, customWordsInput, useCustomWordsOnly];
     const buttons = [saveCustomWordsBtn, ...wordPackToggleBtns];
     
     inputs.forEach(input => {
@@ -977,6 +1053,9 @@ function applySettingsFromServer(settings) {
     }
     if (maxHintsInput && settings.maxHints !== undefined) {
         maxHintsInput.value = settings.maxHints;
+    }
+    if (settings.throwStuff !== undefined) {
+        throwStuffInput.value = settings.throwStuff ? 'on' : 'off';
     }
     
     for (const [buttons, values] of [[difficultyBtns, settings.difficulties], [categoryBtns, settings.categories]]) {
@@ -1093,6 +1172,8 @@ function addChatMessage(data) {
     
     const isOwn = data.playerId === myPlayerId;
     messageDiv.classList.toggle('own', isOwn);
+    messageDiv.dataset.playerName = data.playerName;
+    setAvatar(messageDiv, currentPlayers.find(p => p.id === data.playerId));
     
     // Create message content with mute button
     const authorSpan = document.createElement('span');
@@ -1146,6 +1227,12 @@ function addSystemChatMessage(message, messageType = 'system') {
     messageDiv.className = `chat-message ${messageType}`;
     messageDiv.innerHTML = `<span class="chat-text">${escapeHtml(message)}</span>`;
     appendToChat(messageDiv);
+}
+
+// ui-fx.js draws the face
+function setAvatar(element, player) {
+    if (player && player.avatar) element.dataset.avatar = player.avatar;
+    else delete element.dataset.avatar;
 }
 
 function escapeHtml(text) {
@@ -1795,6 +1882,95 @@ drawingCanvas.addEventListener('pointermove', draw);
 drawingCanvas.addEventListener('pointerup', stopDrawing);
 drawingCanvas.addEventListener('pointercancel', stopDrawing);
 
+// Throwing things at the drawing. Guessers pick something from the tray, then tap the canvas. The
+// server passes throws on; they are painted on a layer above the canvas (throw.js).
+const THROW_COOLDOWN_MS = 800; // A little over the server's, so none get lost on the way
+let throwsLeft = null; // null while throwing is not possible
+let heldItem = null; // Stays in hand between turns
+let lastThrowTime = 0;
+let announcedThrowers = new Set(); // Mentioned in the chat this turn
+
+const canThrow = () => heldItem !== null && throwsLeft > 0 && !canDraw;
+
+for (const btn of throwTray.querySelectorAll('.throw-btn')) {
+    ThrowLayer.drawItem(btn, btn.dataset.item);
+    btn.addEventListener('mousedown', e => e.preventDefault()); // Keeps the focus in the guess box
+    btn.addEventListener('click', () => {
+        if (throwsLeft === 0) return;
+        heldItem = heldItem === btn.dataset.item ? null : btn.dataset.item;
+        updateThrowTray();
+    });
+}
+
+function setThrowsLeft(count) {
+    throwsLeft = count;
+    updateThrowTray();
+}
+
+function updateThrowTray() {
+    throwTray.classList.toggle('hidden', throwsLeft === null);
+    for (const btn of throwTray.querySelectorAll('.throw-btn')) {
+        const isHeld = btn.dataset.item === heldItem && throwsLeft !== 0;
+        btn.classList.toggle('active-tool', isHeld);
+        btn.setAttribute('aria-pressed', isHeld);
+        btn.setAttribute('aria-disabled', throwsLeft === 0);
+    }
+    document.getElementById('throwsLeft').textContent = throwsLeft === null ? '' : throwsLeft;
+    document.getElementById('throwsLeftLabel').textContent = `${throwsLeft} left this turn`;
+    document.getElementById('throwHint').classList.toggle('hidden', !canThrow() || lastThrowTime > 0);
+    
+    // With something in hand the canvas is a button: tap it, or press Enter on it
+    const armed = canThrow();
+    drawingCanvas.style.cursor = armed ? ThrowLayer.cursor(heldItem) : '';
+    if (armed) {
+        drawingCanvas.tabIndex = 0;
+        drawingCanvas.setAttribute('role', 'button');
+        drawingCanvas.setAttribute('aria-label', `Throw the ${heldItem} at the drawing`);
+    } else {
+        for (const name of ['tabindex', 'role', 'aria-label']) drawingCanvas.removeAttribute(name);
+    }
+}
+
+function throwAt({ x, y }) {
+    if (!canThrow() || Date.now() - lastThrowTime < THROW_COOLDOWN_MS) return;
+    lastThrowTime = Date.now();
+    // Shown when the server sends it back
+    socket.emit('throwItem', {
+        item: heldItem,
+        x: Math.min(Math.max(x, 0), CANVAS_WIDTH),
+        y: Math.min(Math.max(y, 0), CANVAS_HEIGHT)
+    });
+}
+
+drawingCanvas.addEventListener('pointerdown', (e) => {
+    if (e.isPrimary && e.button === 0 && canThrow()) throwAt(getCanvasCoordinates(e));
+});
+drawingCanvas.addEventListener('mousedown', (e) => {
+    if (canThrow()) e.preventDefault(); // Keeps the focus in the guess box
+});
+drawingCanvas.addEventListener('keydown', (e) => {
+    if ((e.key !== 'Enter' && e.key !== ' ') || !canThrow()) return;
+    e.preventDefault();
+    throwAt({ x: CANVAS_WIDTH * (0.2 + Math.random() * 0.6), y: CANVAS_HEIGHT * (0.2 + Math.random() * 0.6) });
+});
+
+socket.on('itemThrown', (data) => {
+    if (data.throwsLeft !== undefined) setThrowsLeft(data.throwsLeft);
+    if (mutedPlayers.has(data.playerId)) return;
+    ThrowLayer.show(data.item, data.x, data.y);
+    playSound('splat');
+    
+    // Says who it was, and gives a quiet player a line with a mute button
+    if (data.playerId === myPlayerId || announcedThrowers.has(data.playerId)) return;
+    announcedThrowers.add(data.playerId);
+    addChatMessage({
+        playerId: data.playerId,
+        playerName: data.playerName,
+        message: { tomato: 'threw a tomato!', rose: 'threw a rose!', confetti: 'threw confetti!' }[data.item],
+        messageType: 'threw'
+    });
+});
+
 function getCanvasCoordinates(e) {
     const rect = drawingCanvas.getBoundingClientRect();
     // The rect includes the border and any CSS transform; the drawable area does not
@@ -2119,6 +2295,9 @@ function resetRoundState() {
     stopReplay();
     stopNextTurn();
     updateBrushCursor();
+    setThrowsLeft(null);
+    ThrowLayer.clear();
+    announcedThrowers.clear();
 }
 
 // Timer. Runs towards a deadline, so throttled background tabs don't fall behind.
@@ -2195,6 +2374,7 @@ function updatePlayersList(players) {
         nameSpan.textContent = player.name;
         li.appendChild(nameSpan);
         li.classList.toggle('is-away', player.disconnected);
+        setAvatar(li, player);
         
         if (player.isHost) {
             const badge = document.createElement('span');
@@ -2205,6 +2385,14 @@ function updatePlayersList(players) {
         
         // Add kick button for host (but not for themselves)
         if (isHost && player.id !== myPlayerId) {
+            if (hasDoodle(player)) {
+                const resetBtn = document.createElement('button');
+                resetBtn.className = 'reset-doodle-btn';
+                resetBtn.textContent = 'Reset doodle';
+                resetBtn.setAttribute('aria-label', `Reset ${player.name}'s doodle to an ordinary face`);
+                resetBtn.addEventListener('click', () => resetDoodle(player));
+                li.appendChild(resetBtn);
+            }
             const kickBtn = document.createElement('button');
             kickBtn.className = 'kick-btn';
             kickBtn.textContent = '❌ Kick';
@@ -2230,13 +2418,14 @@ function updatePlayersScores(players) {
         nameSpan.textContent = `${player.name}: ${player.score} pts`;
         li.appendChild(nameSpan);
         li.classList.toggle('is-away', player.disconnected);
+        setAvatar(li, player);
         
         // Add kick button for host during game (but not for themselves or the sketcher)
         if (isHost && player.id !== myPlayerId) {
             const kickBtn = document.createElement('button');
             kickBtn.className = 'kick-btn';
             kickBtn.textContent = '❌';
-            kickBtn.title = `Kick ${player.name}`;
+            kickBtn.title = hasDoodle(player) ? `Kick ${player.name} or reset their doodle` : `Kick ${player.name}`;
             kickBtn.addEventListener('click', () => confirmKick(player));
             li.appendChild(kickBtn);
         }
@@ -2275,6 +2464,7 @@ socket.on('connect', () => {
         socket.emit('rejoinLobby', {
             lobbyId: savedLobbyId,
             playerName: sessionStorage.getItem('playerName'),
+            avatar: myAvatar, // Used if we have to join again as a new player
             rejoinToken: sessionStorage.getItem('rejoinToken')
         });
     }
@@ -2355,11 +2545,38 @@ function updateLagIndicator(quality) {
     }
 }
 
+// The strokes of doodle avatars: everyone's when we join, one at a time after that
+function setDoodles(doodles) {
+    SketcherDoodles.clear();
+    for (const [avatar, strokes] of Object.entries(doodles)) SketcherDoodles.set(avatar, strokes);
+}
+
+socket.on('avatarDoodle', (data) => {
+    SketcherDoodles.set(data.avatar, data.strokes);
+});
+
+// The host replaced someone's doodle
+socket.on('avatarChanged', (data) => {
+    SketcherDoodles.delete(data.previous);
+    setPlayers(data.players);
+    if (window.SketcherAvatars) SketcherAvatars.replace(data.previous, data.avatar);
+});
+
+socket.on('avatarReset', (data) => showAvatarReset(data.avatar));
+
+// Our own doodle was replaced: tell us, and don't bring it along to the next lobby
+function showAvatarReset(avatar) {
+    myAvatar = avatar;
+    savePersistentSettings();
+    addGameMessage('The host swapped your doodle for an ordinary face', 'warning');
+}
+
 socket.on('lobbyCreated', (data) => {
     saveSession(data);
     currentLobbyId = data.lobbyId;
     isHost = true;
     lobbyIdDisplay.textContent = currentLobbyId;
+    setDoodles(data.doodles);
     currentPlayers = data.players;
     clearInviteFromUrl();
     restoreHostSettings();
@@ -2376,6 +2593,7 @@ socket.on('lobbyJoined', (data) => {
     currentLobbyId = data.lobbyId;
     isHost = false; // Joining a lobby means you're not the host
     lobbyIdDisplay.textContent = currentLobbyId;
+    setDoodles(data.doodles);
     currentPlayers = data.players;
     clearInviteFromUrl();
     customWordsInput.value = '';
@@ -2463,6 +2681,7 @@ socket.on('roundStarted', (data) => {
 function showChoosingPhase(sketcherName, secondsLeft) {
     isChoosing = true;
     drawingTools.classList.add('hidden');
+    setAvatar(currentSketcherInfo, currentPlayers.find(p => p.name === sketcherName));
     currentSketcherInfo.textContent = `${sketcherName} is choosing a word...`;
     currentSketcherName = sketcherName;
     topicInfo.textContent = '';
@@ -2491,6 +2710,7 @@ function showTopicChoices(topics) {
 socket.on('topicSelected', (data) => {
     setDrawing([]);
     showDrawingPhase(data.topic, data.wordHint, data.drawTime);
+    setThrowsLeft(data.throwsLeft ?? null);
     if (data.autoPicked) addGameMessage(`Time's up! We picked "${data.topic}" for you`, 'warning');
 });
 
@@ -2559,6 +2779,8 @@ socket.on('roundEnded', (data) => {
     
     lastReplayData = data.replayData;
     const topic = data.topic || '(no word was chosen)';
+    lastReplayTopic = topic;
+    lastReplayArtist = data.sketcherName;
     
     // Check if the game has ended - show podium screen
     if (data.gameEnded && gameEndScreen) {
@@ -2576,6 +2798,7 @@ socket.on('roundEnded', (data) => {
 function showScoreRows(list, players, allPlayers) {
     list.replaceChildren(...players.map(player => {
         const li = document.createElement('li');
+        setAvatar(li, player);
         li.textContent = `${scoreRank(allPlayers, player) + 1}. ${player.name}: ${player.score} pts`;
         return li;
     }));
@@ -2586,6 +2809,7 @@ function showFinishedDrawing() {
     finished.apply(lastReplayData);
     replayCtx.drawImage(finished.canvas, 0, 0, replayCanvas.width, replayCanvas.height);
     playReplayBtn.disabled = lastReplayData.length === 0;
+    updateClipButton();
 }
 
 // 0 for first place; tied players share a rank
@@ -2598,6 +2822,7 @@ function showGameEndScreen(scores, topic) {
         if (!place) return;
         place.innerHTML = ''; // A smaller game leaves places empty
         const player = scores[i];
+        setAvatar(place, player);
         if (!player) return;
         
         const parts = {
@@ -2657,6 +2882,8 @@ socket.on('rejoinSuccess', (data) => {
     isHost = data.isHost;
     myPlayerName = sessionStorage.getItem('playerName');
     lobbyIdDisplay.textContent = currentLobbyId;
+    setDoodles(data.doodles);
+    if (data.avatarReset) showAvatarReset(data.avatarReset);
     
     clearInviteFromUrl();
     applySettingsFromServer(data.settings);
@@ -2693,6 +2920,7 @@ function applyRoundState(data) {
         // Our own canvas is ahead of the server's while we are drawing on it
         if (!canDraw) setDrawing(data.drawingData);
         showDrawingPhase(data.currentTopic, data.wordHint, data.drawTimeRemaining);
+        setThrowsLeft(data.throwsLeft);
     }
 }
 
@@ -2787,8 +3015,8 @@ socket.on('settingsChanged', (data) => {
     if (isHost) {
         // Word packs and custom words on the host's screen are ahead of the server; the numbers
         // may have been clamped
-        const { rounds, drawTime, maxHints } = data.settings;
-        applySettingsFromServer({ rounds, drawTime, maxHints });
+        const { rounds, drawTime, maxHints, throwStuff } = data.settings;
+        applySettingsFromServer({ rounds, drawTime, maxHints, throwStuff });
     } else {
         applySettingsFromServer(data.settings);
         addSystemChatMessage('Host updated game settings.', 'system');

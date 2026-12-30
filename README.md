@@ -18,13 +18,16 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
   - Sketcher earns 25pts per correct guess
 - **Drawing Tools**: Pen, eraser, fill, shapes, color picker, opacity, grid, undo and redo (including clear)
 - **Keyboard Shortcuts**: Press `?` in the game for the list
+- **Avatars**: Pick one of 12 faces or doodle your own; the host can swap a rude doodle for an ordinary face
+- **Throw Stuff**: Guessers can throw tomatoes, roses and confetti at the drawing, 10 per turn. They splat, slide off and never touch the drawing itself. The host can turn it off, and muted players' throws are hidden
 - **Replays**: Watch a drawing again after each turn, or save it as a picture
+- **Clips**: Save a 6-second time-lapse of a drawing with the word and the artist's name (MP4 or WebM, depending on the browser; a picture where video isn't supported)
 - **Reconnecting**: Rejoin after a dropped connection or a refresh with your score and your turn kept
 - **Remembered Settings**: The host's game settings and custom words are saved in their browser
 - **Responsive Design**: Works on desktop and mobile devices
 
 ## How to Play
-1. Enter your name on the welcome screen
+1. Enter your name on the welcome screen. Tap the face above it to change your avatar
 2. Create a new lobby, or join one with a lobby code or an invite link
 3. Once there are at least 2 players, the host picks the settings and starts the game
 4. If you're the sketcher:
@@ -34,6 +37,7 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 5. If you're a guesser:
    - Watch the drawing and type your guesses
    - The faster you guess correctly, the more points you earn
+   - Pick a tomato, a rose or confetti and tap the drawing to throw it
 6. The turn ends when everyone has guessed or time runs out. The next player then draws
 7. A round is over once everyone has drawn. After the last round, the podium shows who won
 
@@ -84,7 +88,10 @@ Sketcher/
 │   ├── index.html     # Main HTML structure
 │   ├── style.css      # Styling and animations
 │   ├── game.js        # Client-side game logic
-│   ├── ui-fx.js       # Avatars, animations and other visual effects
+│   ├── ui-fx.js       # Drawing avatars, animations and other visual effects
+│   ├── avatar-picker.js # Choosing or doodling an avatar
+│   ├── clip.js        # Time-lapse video of a drawing
+│   ├── throw.js       # Things thrown at the drawing
 │   ├── doodles.svg    # Background pattern
 │   ├── favicon.svg
 │   └── fonts/         # Self-hosted fonts and their licenses
@@ -95,6 +102,8 @@ Sketcher/
 - Input validation on all user data
 - Host-only game start authorization
 - Drawing data validation to prevent malicious input
+- Doodle avatars are small lists of whole numbers, never images or markup
+- Limits on how often and how much players can throw
 - Memory limits to prevent resource exhaustion
 - Proper disconnection handling
 

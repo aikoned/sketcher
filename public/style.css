@@ -129,6 +129,7 @@ h3 { font-size: 1.35rem; }
 }
 
 .hidden { display: none !important; }
+.visually-hidden { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; white-space: nowrap; }
 
 .icon {
     width: 26px;
@@ -202,7 +203,7 @@ h3 { font-size: 1.35rem; }
     box-shadow: 0 0 0 var(--line);
     transition-duration: .06s;
 }
-.btn:disabled { filter: grayscale(.8) opacity(.65); }
+.btn:disabled, .btn[aria-disabled="true"]:not(.is-filming) { filter: grayscale(.8) opacity(.65); }
 
 input[type="text"], input[type="number"], select, textarea {
     background: var(--paper);
@@ -346,7 +347,29 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2, .9); }
 
 /* The name field is a "Hello my name is" sticker with your face on top */
 .badge-wrap { position: relative; width: min(400px, 100%); margin-top: 82px; }
-.badge-face { position: absolute; left: 50%; top: -86px; width: 116px; height: 116px; margin-left: -58px; }
+/* Your face is a button that opens the avatar picker */
+.badge-face { position: absolute; left: 50%; top: -86px; width: 116px; height: 116px; margin-left: -58px; border-radius: 34px; transition: transform .35s var(--spring); }
+#fxWelcomeFace { width: 100%; height: 100%; }
+.badge-face .icon {
+    position: absolute;
+    right: -12px;
+    top: 2px;
+    width: 38px;
+    height: 38px;
+    padding: 5px;
+    color: var(--ink);
+    background: #fff;
+    border: var(--stroke) solid var(--line);
+    border-radius: 50%;
+    transition: transform .35s var(--spring);
+}
+@media (hover: hover) {
+    .badge-face:hover { transform: translateY(-5px) rotate(-3deg); }
+    .badge-face:hover .icon { transform: rotate(-18deg) scale(1.12); }
+}
+.badge-face:active { transform: scale(1.08, .88); transition-duration: .06s; }
+.badge-shuffle { position: absolute; right: 8px; top: -58px; width: 48px; height: 44px; padding: 0; }
+.badge-shuffle .icon { width: 30px; height: 30px; }
 .name-badge {
     position: relative;
     background: #fff;
@@ -481,11 +504,15 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
     border-radius: 10px;
 }
 .kick-btn::after { content: "Kick"; font-size: .9rem; font-weight: 700; }
+/* Host only, next to a player with a doodle */
+.reset-doodle-btn { flex: none; margin-left: auto; min-height: 36px; padding: 4px 9px 2px; font-size: .85rem; font-weight: 700; line-height: 1.05; color: var(--text); background: var(--paper-2); border-radius: 10px; }
+.reset-doodle-btn + .kick-btn { margin-left: 0; }
+@media (hover: hover) { .reset-doodle-btn:hover { color: var(--ink); background: var(--yellow); } }
 @media (hover: hover) { .kick-btn:hover { color: var(--ink); background: var(--tomato); border-color: var(--line); } }
 
 .lobby-settings { grid-area: settings; padding: 18px 22px 20px; }
 .view-mode-label { font: 600 .95rem/1 var(--body); color: var(--muted); }
-.settings-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 12px; }
+.settings-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-top: 12px; }
 .setting-group > label, .setting-label { display: block; margin-bottom: 5px; font-weight: 700; }
 
 .stepper { display: flex; }
@@ -506,7 +533,7 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
 .step-btn:active { background: var(--yellow); }
 .stepper:has(input:disabled) .step-btn { display: none; }
 .stepper input:disabled { border-inline-width: var(--stroke); border-radius: 12px; }
-#maxHintsInput { font-weight: 700; }
+#maxHintsInput, #throwStuffInput { font-weight: 700; }
 
 .lobby-settings > h3 { display: inline-block; margin-right: 14px; }
 .game-length { display: inline-block; font-weight: 700; color: var(--muted); }
@@ -803,6 +830,15 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .canvas-note.show { display: flex; }
 .canvas-note .fx-face { width: clamp(90px, 22cqw, 170px); height: clamp(90px, 22cqw, 170px); }
 
+/* Thrown things: above the picture, below the brush. Never in the way of the pointer. */
+.throw-layer { position: absolute; inset: 0; z-index: 5; overflow: hidden; border-radius: 10px; pointer-events: none; container-type: size; }
+.thrown { position: absolute; width: 15cqw; height: 15cqw; margin: -7.5cqw 0 0 -7.5cqw; }
+.thrown svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.thrown.splat { width: 19cqw; height: 19cqw; margin: -9.5cqw 0 0 -9.5cqw; }
+.thrown.splat svg { opacity: .62; }
+/* The person drawing has to see what they are doing */
+#gameScreen:has(#drawingTools:not(.hidden)) .thrown svg { opacity: .42; }
+
 /* Tool tray */
 .drawing-tools { grid-area: tools; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 9px 12px; }
 .tool-group { flex: none; }
@@ -867,10 +903,23 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .slider-row input { flex: 1; min-width: 0; }
 .slider-row span { flex: none; width: 4.2ch; text-align: right; font-variant-numeric: tabular-nums; }
 
-/* Reactions */
-.emoji-reactions { grid-area: react; display: flex; justify-content: center; align-items: center; gap: 10px; }
+/* Reactions, and things to throw */
+.react-bar { grid-area: react; display: flex; justify-content: center; align-items: center; gap: 22px; min-width: 0; }
+.emoji-reactions { flex: 0 1 auto; display: flex; justify-content: center; align-items: center; gap: 10px; min-width: 0; }
+.throw-tray { position: relative; flex: none; display: flex; gap: 6px; padding: 5px; background: var(--paper); border: var(--stroke) solid var(--line); border-radius: 17px 14px 18px 13px; box-shadow: 0 4px 0 var(--line); animation: pop-in .35s var(--settle) backwards; }
+.throw-btn { display: grid; place-items: center; width: 46px; height: 40px; border: 2.5px solid transparent; border-radius: 11px 10px 12px 9px; transition: transform .3s var(--spring), background-color .1s; }
+.throw-btn svg { width: 32px; height: 32px; overflow: visible; pointer-events: none; transition: transform .3s var(--spring); }
+@media (hover: hover) { .throw-btn:hover svg { transform: rotate(-14deg) scale(1.15); } }
+.throw-btn:active { transform: scale(1.12, .82); transition-duration: .06s; }
+.throw-btn.active-tool { background: var(--yellow); border-color: var(--line); transform: translateY(-4px); box-shadow: 0 4px 0 var(--line); }
+.dark-mode .throw-btn:not(.active-tool) { background: #dfeef5; }
+.throw-btn[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
+.throws-left { position: absolute; right: -11px; top: -12px; min-width: 27px; padding: 4px 5px 1px; font-size: .85rem; font-weight: 800; line-height: 1.1; text-align: center; font-variant-numeric: tabular-nums; color: var(--ink); background: var(--sky); border: 2.5px solid var(--line); border-radius: 10px; pointer-events: none; }
+.throw-hint { position: absolute; right: 0; bottom: calc(100% + 12px); z-index: 6; padding: 7px 12px 4px; font-size: .92rem; font-weight: 750; white-space: nowrap; color: var(--ink); background: var(--yellow); border: 2.5px solid var(--line); border-radius: 12px; box-shadow: 0 3px 0 var(--line); pointer-events: none; animation: pop-in .35s var(--settle) backwards; }
 .emoji-reaction-btn {
+    flex: 0 1 auto;
     width: 52px;
+    min-width: 0;
     height: 48px;
     font-size: 1.5rem;
     line-height: 1;
@@ -882,7 +931,7 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 }
 @media (hover: hover) { .emoji-reaction-btn:hover { transform: translateY(-5px) rotate(-6deg) scale(1.08); } }
 .emoji-reaction-btn:active { transform: translateY(4px) scale(1.15, .8); box-shadow: 0 0 0 var(--line); transition-duration: .06s; }
-.game-container:has(#drawingTools:not(.hidden)) .emoji-reactions { display: grid; grid-template-columns: repeat(3, 1fr); align-content: center; gap: 9px; }
+.game-container:has(#drawingTools:not(.hidden)) .emoji-reactions { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); align-content: center; gap: 9px; }
 .game-container:has(#drawingTools:not(.hidden)) .emoji-reaction-btn { width: 100%; height: 44px; }
 
 .floating-reaction { position: fixed; bottom: 16%; z-index: 40; display: flex; flex-direction: column; align-items: center; pointer-events: none; }
@@ -898,6 +947,8 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .chat-message { flex: none; max-width: 100%; padding: 6px 10px 4px; font-size: .95rem; line-height: 1.3; overflow-wrap: anywhere; background: var(--paper-2); border-radius: 4px 13px 13px 13px; }
 .chat-message.own { align-self: flex-end; color: var(--ink); background: #bfe6fb; border-radius: 13px 4px 13px 13px; }
 .chat-author { font-weight: 750; }
+.chat-message > .fx-face { display: inline-block; width: 24px; height: 24px; margin: -3px 5px -4px -3px; vertical-align: -3px; }
+.chat-message.threw { font-style: italic; }
 .chat-message.system { padding: 2px 6px; font-size: .85rem; color: var(--muted); background: none; }
 .chat-message.correct-guess { font-weight: 750; color: var(--ink); background: var(--lime); border-radius: 13px; }
 .chat-message.close-guess { font-weight: 700; color: var(--ink); background: var(--yellow); border-radius: 13px; }
@@ -954,6 +1005,8 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .speed-btn:first-child { border-radius: 11px 0 0 11px; }
 .speed-btn:last-child { border-right-width: 2.5px; border-radius: 0 11px 11px 0; }
 .speed-btn.active { color: var(--ink); background: var(--yellow); }
+#saveClipBtn { min-width: 130px; font-variant-numeric: tabular-nums; }
+#saveClipBtn.is-filming { background: linear-gradient(90deg, var(--lime) calc(var(--progress) * 100%), #fff 0); cursor: progress; }
 
 #finalScores { grid-area: scores; min-width: 0; padding: 16px 18px; }
 #finalScoresList { display: grid; gap: 6px; margin-top: 10px; max-height: 390px; overflow: hidden auto; }
@@ -1031,20 +1084,42 @@ body > .toast, #app > .toast { position: fixed; left: 50%; bottom: calc(24px + e
 .spinner { width: 68px; height: 68px; margin: 0 auto 14px; background: url("favicon.svg") center / contain no-repeat; }
 
 .help-dialog { width: min(520px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin: auto; padding: 22px 24px 26px; overflow-y: auto; color: var(--text); }
-.confirm-dialog { width: min(400px, calc(100vw - 32px)); }
+.confirm-dialog { width: min(440px, calc(100vw - 32px)); }
 .help-dialog::backdrop { background: rgb(10 12 28 / .6); }
 .help-dialog h2 { font-size: 2rem; }
 .help-dialog p { margin-top: 2px; color: var(--muted); }
 .how-to { display: grid; gap: 5px; margin: 12px 0 20px; padding-left: 20px; list-style: disc; font-weight: 600; }
 .shortcut-list { display: grid; grid-template-columns: 1fr 1fr; column-gap: 26px; margin: 8px 0 20px; }
 @media (hover: none) { .shortcuts { display: none; } }
-.confirm-actions { display: flex; justify-content: flex-end; gap: 12px; margin-top: 22px; padding-bottom: 4px; }
+.confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 22px; padding-bottom: 4px; }
 .confirm-dialog h2 { overflow-wrap: anywhere; }
 .shortcut-list > div { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 7px 0; }
 .shortcut-list > div { border-top: 2px solid var(--paper-2); }
 .shortcut-list dt { font-weight: 600; }
 .shortcut-list dd { font-weight: 650; text-align: right; }
 kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .95rem/1.2 var(--body); text-align: center; background: var(--paper-2); border: 2.5px solid var(--line); border-bottom-width: 5px; border-radius: 8px; }
+
+/* Avatar picker */
+.avatar-dialog { width: min(560px, calc(100vw - 32px)); }
+.face-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin-top: 16px; }
+.face-btn { display: grid; place-items: center; aspect-ratio: 1; padding: 6px; background: #dfeef5; border: var(--stroke) solid transparent; border-radius: 18px 15px 20px 14px; transition: transform .35s var(--spring), background-color .12s; }
+.face-btn .fx-face { width: 100%; height: 100%; max-width: 66px; pointer-events: none; }
+@media (hover: hover) { .face-btn:hover { transform: translateY(-4px) rotate(-4deg); } }
+.face-btn:active { transform: scale(1.12, .84); transition-duration: .06s; }
+.face-btn[aria-pressed="true"] { background: var(--yellow); border-color: var(--line); box-shadow: 0 4px 0 var(--line); }
+.avatar-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
+.avatar-actions .btn-primary { margin-left: auto; }
+.doodle-pad { width: min(300px, 44dvh, 100%); height: auto; aspect-ratio: 1; margin: 12px auto 0; cursor: crosshair; touch-action: none; user-select: none; -webkit-user-select: none; }
+.doodle-pad svg { pointer-events: none; }
+.doodle-note { min-height: 1.4em; margin-top: 4px; text-align: center; font-weight: 650; }
+.doodle-colors { display: grid; grid-template-columns: repeat(8, minmax(0, 42px)); justify-content: center; gap: 7px; margin-top: 8px; }
+.doodle-colors .color-btn { width: 100%; }
+.doodle-colors .color-btn[aria-pressed="true"] { transform: translateY(-4px) scale(1.08); box-shadow: 0 5px 0 var(--line); }
+.doodle-tools { display: flex; justify-content: center; gap: 7px; margin-top: 16px; }
+.doodle-brushes { display: flex; gap: 7px; margin-right: 18px; }
+.doodle-tools .tool-btn { width: 44px; height: 42px; }
+.doodle-brushes .tool-btn[aria-pressed="true"] { background: var(--yellow); transform: translateY(-3px); box-shadow: 0 4px 0 var(--line); }
+.doodle-brushes span { display: block; background: var(--ink); border-radius: 50%; }
 
 #fxConfetti { position: fixed; inset: 0; z-index: 90; pointer-events: none; }
 
@@ -1140,13 +1215,13 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
     .canvas-wrapper { width: min(100cqw - 14px, 52dvh * 4 / 3); margin-bottom: 6px; }
     .game-container:has(#drawingTools:not(.hidden)) .canvas-wrapper { width: min(100cqw - 14px, 46dvh * 4 / 3); }
     .game-container:has(#drawingTools:not(.hidden)) .emoji-reactions { display: flex; }
-    .game-container:has(#drawingTools:not(.hidden)) .emoji-reaction-btn { width: 52px; }
+    .react-bar { gap: 14px; }
+    .emoji-reactions { gap: 6px; }
     .drawing-tools { justify-content: center; }
     .word-pack-info { display: none; }
     #gameScreen:has(#drawingTools:not(.hidden)) .floating-reaction { --rise: 7vh; right: 60px; bottom: 12%; }
 
-    .settings-row { grid-template-columns: 1fr 1fr; align-items: end; }
-    .settings-row .setting-group:last-child { grid-column: 1 / -1; }
+    .settings-row { grid-template-columns: 1fr 1fr; }
     #roundEndScreen { grid-template-columns: 1fr 1fr; }
     #finalScores { padding-inline: 12px; }
     #finalScoresList li { gap: 7px; font-size: 1rem; }
@@ -1155,7 +1230,7 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 /* Landscape phones and short tablets keep the three-column board */
 @media (max-width: 1024px) and (orientation: landscape) {
     .game-container, .game-container:has(#drawingTools:not(.hidden)) {
-        grid-template: "hud hud hud" auto "players stage chat" minmax(0, 1fr) "tools tools tools" auto / 150px minmax(0, 1fr) 220px;
+        grid-template: "hud hud hud" auto "players stage chat" minmax(0, 1fr) "react stage chat" auto "tools tools tools" auto / 150px minmax(0, 1fr) 220px;
         gap: 6px 8px;
         padding: 6px 8px 8px;
     }
@@ -1163,6 +1238,11 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
     .stage { container-type: size; }
     .canvas-wrapper, .game-container:has(#drawingTools:not(.hidden)) .canvas-wrapper { width: min(100cqw - 14px, (100cqh - 14px) * 4 / 3); margin: 0; }
     .emoji-reactions, .game-container:has(#drawingTools:not(.hidden)) .emoji-reactions { display: none; }
+    .react-bar:has(.throw-tray.hidden) { display: none; }
+    .throw-tray { flex: 1; gap: 2px; padding: 3px; }
+    .throw-btn { flex: 1; min-width: 0; height: 36px; }
+    .throws-left { right: -5px; }
+    .throw-hint { right: auto; left: 0; }
     .word-box { min-height: 48px; }
     .clock { width: 50px; height: 50px; padding: 4px; }
     .global-settings { top: 8px; right: 8px; }
@@ -1195,8 +1275,10 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 
 @media (max-width: 760px) {
     :root { --drop: 3px; }
+    .face-grid { grid-template-columns: repeat(4, 1fr); }
+    .avatar-actions .btn, .confirm-actions .btn { flex: 1 1 auto; padding-inline: 14px; }
     #welcomeScreen { padding-top: 70px; }
-    .badge-wrap { margin-top: 78px; }
+    .badge-wrap { margin-top: 88px; }
     #lobbyScreen { grid-template: "side" auto "settings" auto "actions" auto / minmax(0, 1fr); gap: 16px; padding: 74px 14px 14px; }
     .lobby-actions {
         flex-wrap: wrap;
@@ -1239,7 +1321,7 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
     #drawingTools { order: 1; }
     #playersScores { order: 2; flex: none; }
     #chatPanel { order: 3; flex: 1; }
-    #emojiReactions { order: 4; flex: none; }
+    #reactBar { order: 4; flex: none; }
 
     .global-settings { top: calc(8px + env(safe-area-inset-top)); right: 8px; }
     .icon-slot { width: 44px; height: 44px; }
@@ -1289,9 +1371,14 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
     .chat-messages { margin: 0 0 6px; }
     .chat-message { padding: 4px 9px 2px; font-size: .92rem; }
     .new-messages-pill { bottom: 62px; }
-    .emoji-reactions { justify-content: space-between; gap: 6px; }
-    .emoji-reaction-btn { flex: 1; height: 44px; }
-    .game-container:has(#drawingTools:not(.hidden)) .emoji-reactions { display: none; }
+    .react-bar { gap: 8px; }
+    .emoji-reactions { flex: 1; justify-content: space-between; gap: 4px; }
+    .emoji-reaction-btn { flex: 1; height: 44px; font-size: 1.3rem; }
+    .throw-tray { gap: 2px; padding: 2px; }
+    .throw-btn { width: 38px; }
+    .throw-btn svg { width: 28px; height: 28px; }
+    .throws-left { right: -3px; top: -14px; }
+    .game-container:has(#drawingTools:not(.hidden)) .react-bar { display: none; }
     /* notices take the round label's place for a moment, clear of the sheet and chat */
     .game-messages { left: 8px; top: calc(8px + env(safe-area-inset-top)); bottom: auto; width: min(230px, calc(100vw - 172px)); }
     .game-message { min-height: 44px; font-size: .85rem; line-height: 1.15; }
