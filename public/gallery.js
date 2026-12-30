@@ -58,6 +58,10 @@ const Gallery = (() => {
         return node;
     }
 
+    const faces = people => people.map(({ name, avatar }) => face(name, avatar));
+    // "Ann & Bob", with ourselves as "You"
+    const artistNames = (drawing, me) => drawing.artists.map(({ name, isMe }) => (isMe ? me : name)).join(' & ');
+
     // Back to the actions the drawing was made of. See album.js for the format.
     function unpack(text) {
         const actions = [];
@@ -169,7 +173,7 @@ const Gallery = (() => {
         watch.type = 'button';
         watch.setAttribute('aria-label', `Watch “${drawing.word}” by ${drawing.artist}`);
         const by = el('span', 'polaroid-artist');
-        by.append(face(drawing.artist, drawing.avatar), el('span', 'polaroid-name', drawing.isMine ? 'You' : drawing.artist));
+        by.append(...faces(drawing.artists), el('span', 'polaroid-name', artistNames(drawing, 'You')));
         const word = el('span', 'polaroid-word', drawing.word);
         word.classList.toggle('long', drawing.word.length > 16);
         watch.append(thumb(drawing), word, by);
@@ -264,7 +268,9 @@ const Gallery = (() => {
                 const row = el('div', 'award-winner');
                 const words = el('div', 'award-words');
                 words.append(el('b', '', winner.name), el('span', '', text(winner)));
-                row.append(face(winner.name, winner.avatar), words);
+                const people = el('span', 'award-faces');
+                people.append(...faces(winner.faces));
+                row.append(people, words);
                 const drawing = drawings.find(d => d.id === winner.drawingId);
                 if (drawing) {
                     const watch = el('button', 'award-drawing');
@@ -293,7 +299,7 @@ const Gallery = (() => {
         const thisVisit = visit;
         open = { drawing, actions: null };
         $('drawingWord').textContent = drawing.word;
-        $('drawingArtist').replaceChildren(face(drawing.artist, drawing.avatar), el('span', '', `drawn by ${drawing.isMine ? 'you' : drawing.artist}`));
+        $('drawingArtist').replaceChildren(...faces(drawing.artists), el('span', '', `drawn by ${artistNames(drawing, 'you')}`));
         $('drawingVote').replaceChildren(voteButton(drawing));
         $('drawingNote').textContent = '';
         for (const id of ['prevDrawingBtn', 'nextDrawingBtn']) $(id).disabled = drawings.length < 2;

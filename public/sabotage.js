@@ -9,6 +9,7 @@
  *   Sabotage.setTimeLeft(seconds)           of the turn: cards are void at the end of it
  *   Sabotage.show(effect, me)               an effect from the server; me is 'artist', 'guesser'
  *                                           or 'watcher'. Returns what happened, in words
+ *   Sabotage.passTo(isArtist)               the pen changed hands: Wobble goes along with it
  *   Sabotage.stopEffects()
  *   Sabotage.clear()                        effects and card
  */
@@ -35,6 +36,7 @@ const Sabotage = (() => {
     let cardTimer = null;
     let effectTimer = null;
     let bannerTimer = null;
+    let wobblesUntil = 0; // Whoever's canvas it is
 
     const setIcon = (id, icon) => document.getElementById(id).setAttribute('href', `#${icon}`);
 
@@ -81,12 +83,9 @@ const Sabotage = (() => {
         renderCard();
         if (!Object.hasOwn(CARDS, effect.kind)) return '';
 
+        if (effect.kind === 'wobble') wobblesUntil = Date.now() + effect.lastsMs;
         const className = { wobble: me === 'artist' && 'is-wobbling', fog: me === 'guesser' && 'is-foggy' }[effect.kind];
-        if (className) {
-            wrapper.style.setProperty('--lasts', `${effect.lastsMs}ms`);
-            wrapper.classList.add(className);
-            effectTimer = setTimeout(stopEffects, effect.lastsMs);
-        }
+        if (className) startEffect(className, effect.lastsMs);
         const text = describe(effect, me);
         document.getElementById('sabotageBannerText').textContent = text;
         setIcon('sabotageBannerIcon', CARDS[effect.kind].icon);
@@ -96,8 +95,23 @@ const Sabotage = (() => {
         return text;
     }
 
+    function startEffect(className, lastsMs) {
+        wrapper.style.setProperty('--lasts', `${lastsMs}ms`);
+        wrapper.classList.add(className);
+        effectTimer = setTimeout(stopEffects, lastsMs);
+    }
+
+    function passTo(isArtist) {
+        const lastsMs = wobblesUntil - Date.now();
+        if (lastsMs <= 0 || isArtist === wrapper.classList.contains('is-wobbling')) return;
+        clearTimeout(effectTimer);
+        wrapper.classList.remove('is-wobbling');
+        if (isArtist) startEffect('is-wobbling', lastsMs);
+    }
+
     function stopEffects() {
         clearTimeout(effectTimer);
+        wobblesUntil = 0;
         wrapper.classList.remove('is-wobbling', 'is-foggy');
     }
 
@@ -111,5 +125,5 @@ const Sabotage = (() => {
         renderCard();
     }
 
-    return Object.freeze({ setCard, setTimeLeft, show, stopEffects, clear });
+    return Object.freeze({ setCard, setTimeLeft, show, passTo, stopEffects, clear });
 })();

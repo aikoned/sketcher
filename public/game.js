@@ -9,7 +9,9 @@ const sounds = {
     timerWarning: null,
     reaction: null,
     yourTurn: null,
-    splat: null
+    splat: null,
+    penTick: null,
+    penAway: null
 };
 
 // Initialize sound effects
@@ -26,6 +28,8 @@ function initSounds() {
     sounds.reaction = createToneSound(880, 0.08, 'sine', 0.2); // Quick blip
     sounds.yourTurn = createChimeSound([659.25, 880, 1174.66], 0.25); // Rising: only for the sketcher
     sounds.splat = createToneSound(150, 0.12, 'triangle', 0.35);
+    sounds.penTick = createToneSound(660, 0.07, 'triangle', 0.25);
+    sounds.penAway = createChimeSound([659.25, 493.88], 0.15); // Falling: the pen goes to our partner
 }
 
 // Browsers limit the number of audio contexts, so all sounds share one
@@ -226,6 +230,7 @@ const gameLength = document.getElementById('gameLength');
 const mashupBadge = document.getElementById('mashupBadge');
 const revealedMashup = document.getElementById('revealedMashup');
 const topicCountdown = document.getElementById('topicCountdown');
+const topicHeading = document.getElementById('topicHeading');
 const nextRoundStatus = document.getElementById('nextRoundStatus');
 const pauseNextRoundBtn = document.getElementById('pauseNextRoundBtn');
 const redoBtn = document.getElementById('redoBtn');
@@ -242,7 +247,10 @@ let myPlayerName = null;
 let currentLobbyId = null;
 let isHost = false;
 let isSketcher = false;
-let canDraw = false; // True only while we are the sketcher and drawing is under way
+let canDraw = false; // True only while drawing is under way and we have the pen
+let canPick = false; // While choosing: whether we pick the word, or watch our partner do it
+let pen = null; // In modes where artists swap the pen: see setPen()
+let hasWiped = false; // The last thing we did was to clear our part, so undo brings it back
 let currentTool = 'pen'; // pen, eraser, fill, eyedropper, shape
 let currentShape = 'none'; // none, rectangle, circle, line, triangle, arrow, star
 let activeStroke = null; // Stroke or shape being drawn: { id, tool, shape, color, size, opacity, startX, startY, x, y }
@@ -644,20 +652,26 @@ const CUSTOM_WORDS_PLACEHOLDER = customWordsInput.placeholder;
 // "5 players x 2 rounds = 10 turns, about 17 min"
 function updateGameLength() {
     const players = currentPlayers.filter(p => !p.disconnected).length;
+    const inPairs = currentMode !== null && currentMode.artists === 2;
     const { rounds, drawTime } = basicSettings();
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     if (players < 2) {
         gameLength.textContent = `Everyone draws ${rounds === 1 ? 'once' : rounds === 2 ? 'twice' : `${rounds} times`}`;
         return;
     }
-    const turns = players * rounds;
+    const drawings = inPairs ? Math.ceil(players / 2) : players; // Each round
+    const turns = drawings * rounds;
     const minutes = Math.max(1, Math.round(turns * (drawTime + TURN_BREAK_SECONDS) / 60));
-    gameLength.textContent = `${plural(players, 'player')} × ${plural(rounds, 'round')} = ${plural(turns, 'turn')}, about ${minutes} min`;
+    gameLength.textContent = `${plural(drawings, inPairs ? 'pair' : 'player')} × ${plural(rounds, 'round')} = ${plural(turns, 'turn')}, about ${minutes} min`;
 }
 
 clearCanvasBtn.addEventListener('click', () => {
     if (!canDraw) return;
     finishStroke();
+    if (pen) {
+        clearOwnPart();
+        return;
+    }
     const last = drawingHistory[drawingHistory.length - 1];
     if (!last || last.type === 'clear') return; // Already blank
     const clearData = { type: 'clear', strokeId: nextStrokeId++ };
@@ -979,7 +993,7 @@ document.addEventListener('keydown', (e) => {
         unifiedInput.focus();
         return;
     }
-    if (!canDraw) return;
+    if (!isSketcher || isChoosing) return; // A partner without the pen can get their tools ready
     
     switch(key) {
         case 'p':
@@ -1850,14 +1864,21 @@ function rgbToHex(r, g, b) {
 
 // Record actions and paint them
 function addActions(actions) {
-    drawingHistory.push(...actions);
+    for (const action of actions) recordAction(action);
     board.apply(actions);
+}
+
+// Our next stroke gets an id of its own, also after a partner's
+function recordAction(action) {
+    drawingHistory.push(action);
+    if (action.strokeId >= nextStrokeId) nextStrokeId = action.strokeId + 1;
 }
 
 // The same for something we just drew: it replaces whatever could be redone
 function addOwnActions(actions) {
     addActions(actions);
     undoneActions = [];
+    hasWiped = false;
     updateUndoButtons();
 }
 
@@ -1873,20 +1894,21 @@ function repaint() {
 function setDrawing(actions) {
     drawingHistory = [];
     undoneActions = [];
-    for (const action of actions) {
-        drawingHistory.push(action);
-        if (action.strokeId >= nextStrokeId) nextStrokeId = action.strokeId + 1;
-    }
+    hasWiped = false;
+    actions.forEach(recordAction);
     repaint();
     updateUndoButtons();
 }
 
+// Actions before this one belong to a partner, or to our own last turn with the pen: they stay
+const undoFloor = () => (pen ? pen.from : 0);
+
 // Remove the last stroke, shape, fill or clear and return it. Mirrors undoLastAction on the server.
 function undoLastAction() {
+    if (drawingHistory.length <= undoFloor()) return [];
     const last = drawingHistory[drawingHistory.length - 1];
-    if (!last) return [];
     let start = drawingHistory.length - 1;
-    while (last.strokeId !== undefined && start > 0 && drawingHistory[start - 1].strokeId === last.strokeId) start--;
+    while (last.strokeId !== undefined && start > undoFloor() && drawingHistory[start - 1].strokeId === last.strokeId) start--;
     const undone = drawingHistory.splice(start);
     repaint();
     return undone;
@@ -1895,7 +1917,11 @@ function undoLastAction() {
 function undo() {
     if (!canDraw) return;
     finishStroke();
-    if (drawingHistory.length === 0) return;
+    if (hasWiped) {
+        redo();
+        return;
+    }
+    if (drawingHistory.length <= undoFloor()) return;
     undoneActions.push(undoLastAction());
     updateUndoButtons();
     socket.emit('draw', { type: 'undo' });
@@ -1906,13 +1932,26 @@ function redo() {
     finishStroke();
     if (undoneActions.length === 0) return;
     addActions(undoneActions.pop());
+    hasWiped = false;
     updateUndoButtons();
     socket.emit('draw', { type: 'redo' });
 }
 
+// Clear while sharing the drawing: only what we drew since we got the pen
+function clearOwnPart() {
+    if (drawingHistory.length <= undoFloor()) return;
+    undoneActions.push(drawingHistory.splice(undoFloor()));
+    hasWiped = true;
+    repaint();
+    updateUndoButtons();
+    socket.emit('draw', { type: 'clear' });
+}
+
 function updateUndoButtons() {
-    undoBtn.disabled = drawingHistory.length === 0;
-    redoBtn.disabled = undoneActions.length === 0;
+    const isWaiting = pen !== null && !hasPen();
+    undoBtn.disabled = isWaiting || (drawingHistory.length <= undoFloor() && !hasWiped);
+    redoBtn.disabled = isWaiting || undoneActions.length === 0;
+    clearCanvasBtn.disabled = isWaiting;
 }
 
 // Clear preview canvas
@@ -2084,6 +2123,7 @@ function getCanvasCoordinates(e) {
 }
 
 function startDrawing(e) {
+    if (pen && isSketcher && !hasPen()) shake(wordBox); // Which says whose turn it is
     if (!canDraw || activeStroke || !e.isPrimary || e.button !== 0) return;
     
     const { x, y } = getCanvasCoordinates(e);
@@ -2236,6 +2276,121 @@ function finishStroke() {
     activeStroke = null;
 }
 
+// The pen, in modes where artists share a drawing: { holderId, nextId, from, swapsAt }. The server
+// decides who has it; the countdown here is only for show. null when it never moves.
+const PEN_CUE_SECONDS = 3;
+const wordBox = document.querySelector('.word-box');
+const penCue = document.getElementById('penCue');
+const penStatus = document.getElementById('penStatus'); // For screen readers
+let penInterval = null;
+let penCueTimeout = null;
+let shownPenSeconds = null;
+
+const hasPen = () => (pen ? pen.holderId === myPlayerId : isSketcher);
+const nameOf = id => (currentPlayers.find(p => p.id === id) || { name: 'Your partner' }).name;
+
+function setPen(status) {
+    clearInterval(penInterval);
+    shownPenSeconds = null;
+    pen = status && { ...status, swapsAt: status.swapsInMs === null ? null : Date.now() + status.swapsInMs };
+    if (pen && pen.swapsAt !== null) penInterval = setInterval(renderPen, 100);
+    else hidePenCue();
+    clearCanvasBtn.title = pen ? 'Clear what you drew since you got the pen (C)' : 'Clear canvas (C)';
+    clearCanvasBtn.setAttribute('aria-label', pen ? 'Clear what you drew since you got the pen' : 'Clear canvas');
+    markArtists();
+    renderPen();
+}
+
+// Seconds until the pen moves, or null if it stays where it is
+const penSecondsLeft = () => (pen.swapsAt === null ? null : Math.max(0, Math.ceil((pen.swapsAt - Date.now()) / 1000)));
+
+function renderPen() {
+    const isSharing = pen !== null && isSketcher;
+    const isMine = isSharing && hasPen();
+    for (const element of [wordBox, canvasWrapper]) {
+        element.classList.toggle('has-my-pen', isMine);
+        element.classList.toggle('awaits-pen', isSharing && !isMine);
+    }
+    drawingTools.classList.toggle('is-idle', isSharing && !isMine);
+    if (!isSharing) return;
+    
+    const seconds = penSecondsLeft();
+    if (seconds === shownPenSeconds && seconds !== null) return;
+    shownPenSeconds = seconds;
+    currentSketcherInfo.textContent = penText(isMine, seconds);
+    if (seconds === null || seconds === 0 || seconds > PEN_CUE_SECONDS) return;
+    showPenCue(isMine ? 'Swap in' : 'Get ready!', seconds, isMine ? 'is-small' : '');
+    if (seconds === PEN_CUE_SECONDS && !isMine) penStatus.textContent = 'Get ready, the pen is yours in 3 seconds';
+    playSound('penTick');
+}
+
+function penText(isMine, seconds) {
+    if (isMine) {
+        if (seconds === null) return pen.nextId ? 'Your pen until the end!' : 'You have the pen to yourself!';
+        return seconds > 0 ? `Your pen! Swap in ${seconds}s` : 'Your pen! Swapping...';
+    }
+    if (seconds === null) return `${nameOf(pen.holderId)} has the pen until the end`;
+    return seconds > 0 ? `You're next in ${seconds}s. ${nameOf(pen.holderId)} has the pen` : `You're next! Swapping...`;
+}
+
+// Large words over the canvas. They never catch the pointer.
+function showPenCue(text, number, className = '') {
+    clearTimeout(penCueTimeout);
+    const parts = [text, number].filter(part => part !== null).map((part, i) => {
+        const span = document.createElement('span');
+        span.className = i === 0 ? 'pen-cue-text' : 'pen-cue-number';
+        span.textContent = part;
+        return span;
+    });
+    penCue.className = `pen-cue ${className}`;
+    penCue.replaceChildren(...parts);
+    penCueTimeout = setTimeout(hidePenCue, 1200);
+}
+
+function hidePenCue() {
+    clearTimeout(penCueTimeout);
+    penCue.classList.add('hidden');
+}
+
+// The pen changed hands, or a partner dropped out or came back
+socket.on('pen', (status) => {
+    const hadPen = pen !== null && hasPen();
+    if (!pen || pen.holderId !== status.holderId) {
+        undoneActions = [];
+        hasWiped = false;
+    }
+    setPen(status);
+    canDraw = isSketcher && hasPen();
+    Sabotage.passTo(canDraw);
+    updateUndoButtons();
+    updateBrushCursor();
+    if (!isSketcher || hadPen === canDraw) return;
+    updateTitle();
+    if (canDraw) {
+        showPenCue('Your pen!', null, 'is-go');
+        penStatus.textContent = 'Your pen! Draw now';
+        playSound('yourTurn');
+        flashTitle();
+    } else {
+        showPenCue(`${nameOf(pen.holderId)}'s turn`, null, 'is-small');
+        penStatus.textContent = `${nameOf(pen.holderId)} has the pen`;
+        playSound('penAway');
+    }
+});
+
+// Our time with the pen is over: finish the stroke and hand in what is left of it
+socket.on('penUp', (data) => {
+    finishStroke();
+    canDraw = false;
+    updateBrushCursor();
+    socket.emit('penDown', { stint: data.stint });
+});
+
+// The end of our last stroke came too late: go by what the server has
+socket.on('drawingResync', (data) => {
+    setDrawing([...drawingHistory.slice(0, data.from), ...data.actions]);
+});
+
 let errorTimeout = null;
 
 function showError(message) {
@@ -2270,10 +2425,10 @@ function updateTitle() {
 
 function currentTitle() {
     const isShown = screen => !screen.classList.contains('hidden');
-    if (isShown(topicSelectionScreen)) return 'Your turn! Pick a word - Sketcher';
+    if (isShown(topicSelectionScreen)) return `${canPick ? 'Your turn! Pick a word' : 'Get ready to draw'} - Sketcher`;
     if (isShown(gameScreen)) {
-        if (!timerInterval || isChoosing) return `${currentSketcherName} is choosing - Sketcher`;
-        return `${timerDisplay.textContent} ${isSketcher ? 'Draw!' : canGuess ? 'Guess the word' : 'You got it'} - Sketcher`;
+        if (!timerInterval || isChoosing) return `${currentSketcherName} ${isOrAre()} choosing - Sketcher`;
+        return `${timerDisplay.textContent} ${canDraw ? 'Draw!' : isSketcher ? 'Your pen soon' : canGuess ? 'Guess the word' : 'You got it'} - Sketcher`;
     }
     if (isShown(roundEndScreen)) return 'Turn over - Sketcher';
     if (isShown(gameEndScreen)) return 'Game over - Sketcher';
@@ -2316,11 +2471,12 @@ function updateHostControls() {
 
 // The host can only start with enough players: say what is missing. Everyone else waits for the host.
 function updateStartState() {
-    const minPlayers = currentMode && !isBetweenTurns ? currentMode.minPlayers : 2;
+    const minToContinue = currentMode ? currentMode.minToContinue : 2;
+    const minPlayers = currentMode && !isBetweenTurns ? currentMode.minPlayers : minToContinue;
     const missing = minPlayers - currentPlayers.filter(p => !p.disconnected).length;
     const reason = missing > 0 ? `Need ${missing} more ${missing === 1 ? 'player' : 'players'} to start${minPlayers > 2 ? ` ${currentMode.name}` : ''}` : '';
     startGameBtn.disabled = missing > 0;
-    newRoundBtn.disabled = currentPlayers.filter(p => !p.disconnected).length < 2;
+    newRoundBtn.disabled = currentPlayers.filter(p => !p.disconnected).length < minToContinue;
     
     const host = currentPlayers.find(p => p.isHost);
     waitingMessage.textContent = reason && !isBetweenTurns ? 'Waiting for more players...'
@@ -2390,6 +2546,10 @@ function resetRoundState() {
     
     isSketcher = false;
     canDraw = false;
+    canPick = false;
+    topicChoices.classList.remove('is-view-only');
+    setPen(null);
+    penStatus.textContent = '';
     canGuess = false;
     hasGuessedCorrectly = false;
     isChoosing = false;
@@ -2434,7 +2594,7 @@ function updateTimerDisplay() {
     timerDisplay.textContent = `${mins}:${secs.toString().padStart(2, '0')}`;
     timerDisplay.classList.toggle('warning', seconds <= (isChoosing ? 5 : 10));
     if (isChoosing) {
-        topicCountdown.textContent = `Pick one in ${seconds}s, or we'll pick for you`;
+        topicCountdown.textContent = canPick ? `Pick one in ${seconds}s, or we'll pick for you` : `The clock is ticking: ${seconds}s`;
     } else if (seconds === 10 || seconds === 5 || seconds === 3) {
         playSound('timerWarning');
     }
@@ -2525,6 +2685,7 @@ function updatePlayersScores(players) {
         nameSpan.textContent = `${player.name}: ${player.score} pts`;
         li.appendChild(nameSpan);
         li.classList.toggle('is-away', player.disconnected);
+        li.dataset.playerId = player.id;
         setAvatar(li, player);
         
         // Add kick button for host during game (but not for themselves or the sketcher)
@@ -2539,6 +2700,17 @@ function updatePlayersScores(players) {
         
         playersScoresList.appendChild(li);
     });
+    markArtists();
+}
+
+// A pencil next to whoever is drawing; a faint one for a partner without the pen
+function markArtists() {
+    for (const li of playersScoresList.children) {
+        const player = currentPlayers.find(p => p.id === li.dataset.playerId);
+        const isArtist = Boolean(player && player.isArtist);
+        li.classList.toggle('is-drawing', isArtist);
+        li.classList.toggle('is-waiting-for-pen', isArtist && pen !== null && pen.holderId !== player.id);
+    }
 }
 
 // Session data for rejoining after a refresh or connection loss
@@ -2764,7 +2936,7 @@ function showGuessedTopic(topic) {
 
 socket.on('roundStarted', (data) => {
     resetRoundState();
-    isSketcher = (data.sketcherId === myPlayerId);
+    isSketcher = data.players.some(p => p.id === myPlayerId && p.isArtist);
     
     setPlayers(data.players);
     showWordPackInfo(data.difficulties, data.categories);
@@ -2775,8 +2947,7 @@ socket.on('roundStarted', (data) => {
     setDrawing([]);
     clearChat();
     
-    const sketcher = data.players.find(p => p.id === data.sketcherId);
-    showChoosingPhase(sketcher ? sketcher.name : '', data.choiceTime);
+    showChoosingPhase(data.sketcherName, data.choiceTime);
     if (data.turn === 1) {
         addGameMessage(data.currentRound === data.totalRounds && data.totalRounds > 1 ? 'Final round!' : `Round ${data.currentRound} begins!`, 'info');
     }
@@ -2788,13 +2959,16 @@ socket.on('roundStarted', (data) => {
     }
 });
 
-// The sketcher picks a word (topicChoices follows); everyone else waits and can chat
+const isOrAre = () => (currentPlayers.filter(p => p.isArtist).length > 1 ? 'are' : 'is');
+
+// The artist picks a word (topicChoices follows); everyone else waits and can chat
 function showChoosingPhase(sketcherName, secondsLeft) {
     isChoosing = true;
     drawingTools.classList.add('hidden');
-    setAvatar(currentSketcherInfo, currentPlayers.find(p => p.name === sketcherName));
-    currentSketcherInfo.textContent = `${sketcherName} is choosing a word...`;
     currentSketcherName = sketcherName;
+    // For the faces next to it: see ui-fx.js
+    currentSketcherInfo.dataset.artists = JSON.stringify(currentPlayers.filter(p => p.isArtist).map(({ name, avatar }) => ({ name, avatar })));
+    currentSketcherInfo.textContent = `${sketcherName} ${isOrAre()} choosing a word...`;
     topicInfo.textContent = '';
     topicCountdown.classList.remove('hidden');
     startTimer(secondsLeft);
@@ -2802,10 +2976,26 @@ function showChoosingPhase(sketcherName, secondsLeft) {
 }
 
 socket.on('topicChoices', (data) => {
-    showTopicChoices(data.topics, data.mashups);
+    // Our partner dropped out, so the pick is ours now
+    if (data.canPick && !canPick && topicChoices.classList.contains('is-view-only')) {
+        playSound('yourTurn');
+        flashTitle();
+    }
+    showTopicChoices(data);
+    updateTitle();
 });
 
-function showTopicChoices(topics, mashups) {
+// Partners both see the cards, but only one can pick
+function showTopicChoices({ topics, mashups, canPick: isPicker, partnerName }) {
+    canPick = isPicker;
+    topicHeading.textContent = !partnerName ? 'Your turn! Pick a card'
+        : canPick ? `Pick a card for you and ${partnerName}` : `${partnerName} picks, then you both draw`;
+    topicHeading.classList.toggle('long', Boolean(partnerName));
+    topicChoices.classList.toggle('is-view-only', !canPick);
+    if (isChoosing) {
+        displayedSeconds = null; // The countdown reads differently for the one who picks
+        updateTimerDisplay();
+    }
     topicChoices.innerHTML = '';
     topics.forEach(topic => {
         const div = document.createElement('div');
@@ -2815,16 +3005,22 @@ function showTopicChoices(topics, mashups) {
             div.classList.add('is-mashup'); // Shows a badge
             div.setAttribute('aria-label', `${topic}, mash-up, 1.5 times the points`);
         }
-        div.addEventListener('click', () => {
-            socket.emit('selectTopic', { topic: topic });
-        });
+        if (canPick) {
+            div.addEventListener('click', () => {
+                socket.emit('selectTopic', { topic: topic });
+            });
+        }
         topicChoices.appendChild(div);
     });
 }
 
 socket.on('topicSelected', (data) => {
     setDrawing([]);
+    currentSketcherName = data.sketcherName;
+    setPen(data.pen);
     showDrawingPhase(data.topic, data.wordHint, data.drawTime);
+    updateUndoButtons();
+    if (pen && isSketcher) announcePen();
     mashupBadge.classList.toggle('hidden', !data.isMashup);
     setThrowsLeft(data.throwsLeft ?? null);
     if (data.autoPicked) addGameMessage(`Time's up! We picked "${data.topic}" for you`, 'warning');
@@ -2833,16 +3029,21 @@ socket.on('topicSelected', (data) => {
 // topic is only known to the sketcher and to players who have guessed it
 function showDrawingPhase(topic, wordHint, secondsLeft) {
     isChoosing = false;
-    canDraw = isSketcher;
+    canDraw = isSketcher && hasPen();
     canGuess = !isSketcher && !hasGuessedCorrectly;
     drawingTools.classList.toggle('hidden', !isSketcher);
     
     if (isSketcher) {
-        currentSketcherInfo.textContent = 'You are the sketcher!';
+        if (pen) {
+            shownPenSeconds = null;
+            renderPen();
+        } else {
+            currentSketcherInfo.textContent = 'You are the sketcher!';
+        }
         showTopic('Draw: ', topic);
         if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
     } else {
-        currentSketcherInfo.textContent = `${currentSketcherName} is drawing...`;
+        currentSketcherInfo.textContent = `${currentSketcherName} ${isOrAre()} drawing...`;
         if (hasGuessedCorrectly) {
             showGuessedTopic(topic);
             if (unifiedInput) unifiedInput.placeholder = 'You guessed correctly! Chat only now.';
@@ -2857,8 +3058,18 @@ function showDrawingPhase(topic, wordHint, secondsLeft) {
     if (canGuess && hasKeyboard && !document.querySelector('dialog[open]')) unifiedInput.focus();
 }
 
+// Who gets the pen first
+function announcePen() {
+    const text = hasPen() ? 'You start!' : `${nameOf(pen.holderId)} starts`;
+    showPenCue(text, null, hasPen() ? 'is-go' : '');
+    penStatus.textContent = text;
+}
+
 socket.on('drawing', (data) => {
-    if (data.type === 'undo') {
+    if (data.type === 'undo' && data.to !== undefined) {
+        drawingHistory.length = Math.min(drawingHistory.length, data.to);
+        repaint();
+    } else if (data.type === 'undo') {
         undoLastAction();
     } else {
         addActions([data]);
@@ -2898,6 +3109,14 @@ socket.on('roundEnded', (data) => {
     const topic = data.topic || '(no word was chosen)';
     lastReplayTopic = topic;
     lastReplayArtist = data.sketcherName;
+    
+    // Pairs are named; a single artist is still fresh in everyone's mind
+    const isTeam = currentMode !== null && currentMode.artists > 1 && Boolean(data.sketcherName);
+    for (const id of ['revealedArtists', 'gameEndArtists']) {
+        const line = document.getElementById(id);
+        line.textContent = isTeam ? `drawn by ${data.sketcherName}` : '';
+        line.classList.toggle('hidden', !isTeam);
+    }
     
     // Check if the game has ended - show podium screen
     if (data.gameEnded && gameEndScreen) {
@@ -3032,17 +3251,19 @@ function applyRoundState(data) {
     showProgress(data);
     
     if (data.gameState === 'choosing') {
-        if (data.topicChoices) showTopicChoices(data.topicChoices, data.mashups);
+        if (data.topicChoices) showTopicChoices({ ...data, topics: data.topicChoices });
         showChoosingPhase(data.sketcherName, data.choiceTimeRemaining);
     } else {
         currentSketcherName = data.sketcherName;
+        setPen(data.pen);
         // Our own canvas is ahead of the server's while we are drawing on it
         if (!canDraw) setDrawing(data.drawingData);
         showDrawingPhase(data.currentTopic, data.wordHint, data.drawTimeRemaining);
+        updateUndoButtons();
         setThrowsLeft(data.throwsLeft);
         mashupBadge.classList.toggle('hidden', !data.isMashup);
         Sabotage.setCard(data.sabotage);
-        if (data.sabotage.kind) Sabotage.show({ ...data.sabotage, artistName: data.sketcherName }, sabotageRole());
+        if (data.sabotage.kind) Sabotage.show(data.sabotage, sabotageRole(hasPen()));
     }
 }
 
@@ -3052,7 +3273,7 @@ document.getElementById('sabotageBtn').addEventListener('click', (e) => {
     socket.emit('playSabotage');
 });
 
-const sabotageRole = () => (isSketcher ? 'artist' : canGuess ? 'guesser' : 'watcher');
+const sabotageRole = isTarget => (isSketcher && isTarget ? 'artist' : canGuess ? 'guesser' : 'watcher');
 
 socket.on('sabotageCard', (data) => {
     Sabotage.setCard(data);
@@ -3061,9 +3282,9 @@ socket.on('sabotageCard', (data) => {
 
 socket.on('sabotage', (data) => {
     if (data.playerId === myPlayerId) Sabotage.setCard({ card: null, readyInMs: data.readyInMs });
-    addSystemChatMessage(`🃏 ${Sabotage.show(data, sabotageRole())}`, 'sabotage');
+    addSystemChatMessage(`🃏 ${Sabotage.show(data, sabotageRole(data.targetId === myPlayerId))}`, 'sabotage');
     playSound('splat');
-    if (data.kind === 'swap' && canDraw) {
+    if (data.kind === 'swap' && data.targetId === myPlayerId) {
         // A stroke under way keeps its colour, and any colour can be picked again
         colorPicker.value = data.color;
         const preset = [...colorButtons].find(btn => btn.dataset.color === data.color);

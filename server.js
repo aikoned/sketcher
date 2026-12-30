@@ -81,9 +81,16 @@ const CHOICE_SECONDS = secondsFromEnv('CHOICE_SECONDS', 15); // Then a word is p
 const NEXT_TURN_SECONDS = secondsFromEnv('NEXT_TURN_SECONDS', 10); // Break between turns
 const VOTE_SECONDS = secondsFromEnv('VOTE_SECONDS', 60); // Favourite drawing, after the game
 const SABOTAGE_COOLDOWN_SECONDS = secondsFromEnv('SABOTAGE_COOLDOWN_SECONDS', 5); // After each effect
+const PEN_SECONDS = secondsFromEnv('PEN_SECONDS', 10); // Tag Team: how long each partner draws at a time
+const MIN_PEN_SECONDS = Math.min(3, PEN_SECONDS); // No swap that leaves less of the turn than this
+const PEN_GRACE_MS = 1000; // For the last of a stroke to arrive once the pen is called back
+
+const PAIRING_ATTEMPTS = 300; // Random ways to pair players up, of which the best is used
 
 // Game modes, in the order the lobby shows them. Players only see a picker once there are two.
 //   minPlayers   needed to start a game
+//   minToContinue  the game ends when fewer are left
+//   artists      how many draw together in a turn. Two swap the pen: see "Artists and the pen"
 //   settings     the lobby settings that apply: keys of lobbySettings(), plus 'words' for the word
 //                packs and custom words. The lobby hides the others and applies() turns them off.
 const GAME_MODES = {
@@ -91,16 +98,27 @@ const GAME_MODES = {
         name: 'Classic',
         blurb: 'One draws, everyone else guesses',
         minPlayers: 2,
+        minToContinue: 2,
+        artists: 1,
+        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'words']
+    },
+    tagteam: {
+        name: 'Tag Team',
+        blurb: 'Two share one drawing and keep swapping the pen',
+        minPlayers: 4,
+        minToContinue: 3,
+        artists: 2,
         settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'words']
     }
 };
 if (process.env.TEST_MODE) {
     // For the tests only: Classic rules with other requirements
-    GAME_MODES.test = { name: 'Test mode', blurb: 'Not for players', minPlayers: 3, settings: ['rounds', 'drawTime', 'words'] };
+    GAME_MODES.test = { name: 'Test mode', blurb: 'Not for players', minPlayers: 3, minToContinue: 2, artists: 1, settings: ['rounds', 'drawTime', 'words'] };
 }
 const DEFAULT_MODE = 'classic';
 const publicModes = Object.entries(GAME_MODES).map(([id, mode]) => ({ id, ...mode }));
-const applies = (lobby, setting) => GAME_MODES[lobby.mode].settings.includes(setting);
+const modeOf = lobby => GAME_MODES[lobby.mode];
+const applies = (lobby, setting) => modeOf(lobby).settings.includes(setting);
 
 // Calculate Levenshtein distance for near-miss detection
 function levenshteinDistance(str1, str2) {
@@ -318,9 +336,13 @@ function createLobby(lobbyId, hostId) {
         doodleCount: 0, // Numbers the doodle avatars
         gameState: 'waiting', // waiting, choosing, drawing, finished
         gameActive: false, // True from the first turn until the game ends or returns to the lobby
-        currentSketcherId: null,
-        sketcherName: '', // Kept for the end of the turn, in case they leave
-        artist: null, // The sketcher's player object, which outlives their stay
+        // Who draws this turn (or drew the last one), as player objects: those survive a rejoin, and
+        // leaving. Ask isArtist() and hasPen() rather than looking here.
+        artists: [],
+        picker: null, // The artist who picks the word
+        tookPart: new Set(), // Artists who were there for some of the drawing
+        pen: null, // While drawing: { holder, from, stint, swapsAt, isChanging }. See givePen()
+        penTimer: null,
         currentTopic: null,
         answer: null, // What guesses are checked against: see answerFor()
         topicChoices: [],
@@ -332,7 +354,7 @@ function createLobby(lobbyId, hostId) {
         turnStartTime: null,
         lastTurnEnd: null, // Last roundEnded payload, for players who rejoin between rounds
         // Sabotage
-        sabotageActive: null, // { kind, playerName, color, endsAt }
+        sabotageActive: null, // { kind, playerName, artistName, color, endsAt }
         sabotageReadyAt: 0, // When the next card may be played
         // Gallery and awards. Everything about players is kept by player object: it survives a
         // rejoin, and leaving.
@@ -419,6 +441,16 @@ function lobbyDoodles(lobby) {
         .map(p => [p.avatar, p.doodle]));
 }
 
+// This game, for modes where two draw together
+function freshPairingStats() {
+    return {
+        partners: new Map(), // Player -> turns drawn with them
+        fillIns: 0, // Extra turns as the partner of the last one left
+        timesPicked: 0, // Words picked
+        lastColor: '#000000' // Of their latest stroke before they passed the pen on
+    };
+}
+
 function addPlayer(lobby, socket, name, requestedAvatar) {
     const parsed = parseAvatar(requestedAvatar);
     const doodle = Array.isArray(parsed) ? parsed : null;
@@ -436,6 +468,7 @@ function addPlayer(lobby, socket, name, requestedAvatar) {
         hasDrawn: false, // This round. The player object survives a rejoin, so this does too
         skippedTurns: 0, // Turns this round abandoned before drawing
         turnOrder: 0, // Place in this round's shuffled order
+        ...freshPairingStats(),
         disconnected: false
     };
     if (doodle) io.to(lobby.id).emit('avatarDoodle', { avatar: player.avatar, strokes: doodle });
@@ -447,9 +480,10 @@ function addPlayer(lobby, socket, name, requestedAvatar) {
 
 // Player list that is safe to send to clients
 function publicPlayers(lobby) {
-    return Array.from(lobby.players.values()).map(({ id, name, avatar, score, hasGuessed, disconnected }) => ({
-        id, name, avatar, score, hasGuessed, disconnected, isHost: id === lobby.hostId
-    }));
+    return Array.from(lobby.players.values()).map((player) => {
+        const { id, name, avatar, score, hasGuessed, disconnected } = player;
+        return { id, name, avatar, score, hasGuessed, disconnected, isHost: id === lobby.hostId, isArtist: isArtist(lobby, player) };
+    });
 }
 
 function connectedPlayers(lobby) {
@@ -500,19 +534,130 @@ function isTurnActive(lobby) {
     return lobby.gameState === 'choosing' || lobby.gameState === 'drawing';
 }
 
+// Artists and the pen. A turn has one artist or more, depending on the mode. All of them know the
+// word and none of them guess; only the one with the pen can change the drawing. With one artist
+// the pen never moves.
+const isArtist = (lobby, player) => isTurnActive(lobby) && lobby.artists.includes(player);
+const hasPen = (lobby, player) => lobby.gameState === 'drawing' && lobby.pen.holder === player;
+const isPresent = (lobby, player) => lobby.players.get(player.id) === player && !player.disconnected;
+const presentArtists = lobby => lobby.artists.filter(player => isPresent(lobby, player));
+const joinNames = players => players.map(player => player.name).join(' & ');
+
+// Whose work the drawing is: not someone who dropped before it was started and never came back
+const creditedArtists = lobby => (lobby.gameState === 'choosing' ? lobby.artists : lobby.artists.filter(p => lobby.tookPart.has(p)));
+
+// Who gets the pen next, if there is anyone
+const nextWithPen = lobby => presentArtists(lobby).find(player => player !== lobby.pen.holder) || null;
+
+// Hand over the pen. Undo, redo and Clear only reach back to this moment (pen.from), so partners
+// can't wipe each other's work.
+function givePen(lobby, player) {
+    if (lobby.pen) {
+        const last = lobby.drawingData.length > lobby.pen.from ? lobby.drawingData[lobby.drawingData.length - 1] : null;
+        if (last && last.color) lobby.pen.holder.lastColor = last.color;
+    }
+    lobby.pen = {
+        holder: player,
+        from: lobby.drawingData.length, // Actions before this are out of their reach
+        stint: lobby.pen ? lobby.pen.stint + 1 : 1,
+        swapsAt: 0, // 0 = no swap planned
+        isChanging: false // The holder was told to finish their stroke
+    };
+    lobby.undoneActions = [];
+    planPenSwap(lobby);
+}
+
+function planPenSwap(lobby) {
+    clearTimeout(lobby.penTimer);
+    lobby.penTimer = null;
+    lobby.pen.swapsAt = 0;
+    lobby.pen.isChanging = false;
+    if (!nextWithPen(lobby) || drawTimeRemaining(lobby) < PEN_SECONDS + MIN_PEN_SECONDS) return;
+    lobby.pen.swapsAt = Date.now() + PEN_SECONDS * 1000;
+    lobby.penTimer = setTimeout(() => callPenBack(lobby), PEN_SECONDS * 1000);
+}
+
+// Time to swap. The holder finishes their stroke, sends what is left of it and answers "penDown".
+// Everything they drew is then here, and everyone has the same picture.
+function callPenBack(lobby) {
+    lobby.pen.isChanging = true;
+    lobby.penTimer = setTimeout(() => swapPen(lobby, true), PEN_GRACE_MS);
+    io.to(lobby.pen.holder.id).emit('penUp', { stint: lobby.pen.stint });
+}
+
+function swapPen(lobby, isOverdue = false) {
+    const { holder, from } = lobby.pen;
+    // No answer in time: whatever is still on its way is lost, so their canvas has to follow ours
+    if (isOverdue) io.to(holder.id).emit('drawingResync', { from, actions: lobby.drawingData.slice(from) });
+    givePen(lobby, nextWithPen(lobby));
+    sendPen(lobby);
+}
+
+// null in modes where the pen never moves
+function penStatus(lobby) {
+    if (modeOf(lobby).artists < 2 || lobby.gameState !== 'drawing') return null;
+    const { holder, from, swapsAt } = lobby.pen;
+    const next = nextWithPen(lobby);
+    return {
+        holderId: holder.id,
+        nextId: next ? next.id : null,
+        swapsInMs: swapsAt ? Math.max(0, swapsAt - Date.now()) : null,
+        from
+    };
+}
+
+function sendPen(lobby) {
+    const status = penStatus(lobby);
+    if (status) io.to(lobby.id).emit('pen', status);
+}
+
+// An artist dropped or left. Whoever is still there carries on.
+function handleArtistGone(lobby, player) {
+    const [remaining] = presentArtists(lobby);
+    if (lobby.gameState === 'choosing') {
+        if (!remaining) {
+            skipTurn(lobby);
+            return;
+        }
+        if (!lobby.players.has(player.id)) lobby.artists = lobby.artists.filter(p => p !== player);
+        if (lobby.picker === player) {
+            lobby.picker = remaining;
+            sendTopicChoices(lobby);
+        }
+        return;
+    }
+    if (!remaining) {
+        endTurn(lobby);
+        return;
+    }
+    if (lobby.pen.holder === player) givePen(lobby, remaining);
+    else planPenSwap(lobby); // Nobody to swap with: this cancels it
+    sendPen(lobby);
+}
+
+// An artist is back in the middle of the drawing
+function handleArtistBack(lobby, player) {
+    if (lobby.gameState !== 'drawing' || !isArtist(lobby, player)) return;
+    player.hasDrawn = true;
+    lobby.tookPart.add(player);
+    if (!lobby.pen.swapsAt) planPenSwap(lobby);
+}
+
 function clearTurnTimers(lobby) {
     clearTimeout(lobby.turnTimer);
     clearInterval(lobby.hintTimer);
     clearTimeout(lobby.choiceTimer);
     clearTimeout(lobby.nextTurnTimer);
     clearTimeout(lobby.voteTimer);
+    clearTimeout(lobby.penTimer);
+    lobby.penTimer = null;
     lobby.turnTimer = null;
     lobby.hintTimer = null;
     lobby.choiceTimer = null;
     lobby.nextTurnTimer = null;
 }
 
-// Rounds and turns. A turn is one player drawing; a round is over once every connected player has
+// Rounds and turns. A turn is one drawing, by one player or a pair; a round is over once every connected player has
 // had a turn. (The events roundStarted, roundEnded and roundSkipped are about turns: their names
 // predate rounds of several turns.)
 function waitingToDraw(lobby) {
@@ -547,28 +692,70 @@ function advanceGame(lobby) {
 
 // Position in the game, for the players' screens
 function roundProgress(lobby) {
-    const stillToDraw = waitingToDraw(lobby).filter(p => p.id !== lobby.currentSketcherId).length;
+    const stillToDraw = waitingToDraw(lobby).filter(p => !isArtist(lobby, p)).length;
     return {
         currentRound: lobby.currentRound,
         totalRounds: lobby.totalRounds,
         turn: lobby.turnInRound,
-        turnsInRound: lobby.turnInRound + stillToDraw
+        turnsInRound: lobby.turnInRound + Math.ceil(stillToDraw / modeOf(lobby).artists)
     };
+}
+
+// Who draws next. lobby.artists still holds the previous turn's.
+function chooseArtists(lobby) {
+    // Nobody draws twice in a row while someone else can
+    const waiting = waitingToDraw(lobby);
+    const first = waiting.find(p => !lobby.artists.includes(p)) || waiting[0];
+    if (modeOf(lobby).artists < 2) return [first];
+    return [first, waiting.length > 1 ? choosePartner(lobby, first, waiting) : chooseFillIn(lobby, first)];
+}
+
+const timesPaired = (a, b) => a.partners.get(b) || 0;
+
+// Someone else who still has to draw. Looks ahead to the rest of the round: a new partner for this
+// player is no use if it leaves two others with only each other again.
+function choosePartner(lobby, first, waiting) {
+    const others = waiting.filter(p => p !== first);
+    let best = null;
+    for (let attempt = 0; attempt < PAIRING_ATTEMPTS && (!best || best.cost > 0); attempt++) {
+        const [partner, ...rest] = shuffle([...others]);
+        let repeats = timesPaired(first, partner);
+        for (let i = 0; i + 1 < rest.length; i += 2) repeats += timesPaired(rest[i], rest[i + 1]);
+        const cost = repeats * 10 + (lobby.artists.includes(partner) ? 1 : 0);
+        if (!best || cost < best.cost) best = { partner, cost };
+    }
+    return best.partner;
+}
+
+// The last player of an odd number draws with someone who has already had their turn: whoever has
+// done that least, then the least familiar face
+function chooseFillIn(lobby, last) {
+    const cost = p => p.fillIns * 1000 + timesPaired(p, last) * 10 + (lobby.artists.includes(p) ? 1 : 0);
+    return shuffle(connectedPlayers(lobby).filter(p => p !== last)).sort((a, b) => cost(a) - cost(b))[0];
+}
+
+// Remember who drew together
+function noteTeam(lobby) {
+    const [a, b] = creditedArtists(lobby);
+    if (!b) return;
+    a.partners.set(b, timesPaired(a, b) + 1);
+    b.partners.set(a, timesPaired(b, a) + 1);
 }
 
 function startTurn(lobby) {
     clearTurnTimers(lobby);
     
-    // Nobody draws twice in a row while someone else can
-    const waiting = waitingToDraw(lobby);
-    const sketcher = waiting.find(p => p.id !== lobby.currentSketcherId) || waiting[0];
+    const artists = chooseArtists(lobby);
+    const fillIn = artists.find(p => p.hasDrawn);
+    if (fillIn) fillIn.fillIns++;
     
     lobby.gameActive = true;
     lobby.turnInRound++;
     lobby.gameState = 'choosing';
-    lobby.currentSketcherId = sketcher.id;
-    lobby.sketcherName = sketcher.name;
-    lobby.artist = sketcher;
+    lobby.artists = artists;
+    lobby.picker = artists.reduce((a, b) => (b.timesPicked < a.timesPicked ? b : a));
+    lobby.tookPart.clear();
+    lobby.pen = null;
     lobby.currentTopic = null;
     lobby.answer = null;
     lobby.topicChoices = pickTopics(lobby);
@@ -595,7 +782,8 @@ function startTurn(lobby) {
     }, CHOICE_SECONDS * 1000);
     
     io.to(lobby.id).emit('roundStarted', {
-        sketcherId: lobby.currentSketcherId,
+        sketcherId: lobby.picker.id, // Picks the word; players[].isArtist says who draws
+        sketcherName: joinNames(lobby.artists),
         gameState: lobby.gameState,
         ...roundProgress(lobby),
         choiceTime: CHOICE_SECONDS,
@@ -604,37 +792,60 @@ function startTurn(lobby) {
         categories: lobby.selectedCategories
     });
     
-    // Send topic choices only to sketcher
-    io.to(lobby.currentSketcherId).emit('topicChoices', {
+    sendTopicChoices(lobby);
+}
+
+// Only artists see the choices, and only one of them can pick
+function topicChoicesFor(lobby, player) {
+    const partner = lobby.artists.find(p => p !== player);
+    return {
         topics: lobby.topicChoices,
-        mashups: [...lobby.mashups.keys()]
-    });
+        mashups: [...lobby.mashups.keys()],
+        canPick: lobby.picker === player,
+        partnerName: partner ? partner.name : null
+    };
+}
+
+function sendTopicChoices(lobby) {
+    for (const player of presentArtists(lobby)) io.to(player.id).emit('topicChoices', topicChoicesFor(lobby, player));
 }
 
 const isMashupTurn = lobby => lobby.mashups.has(lobby.currentTopic);
 const canThrowThings = lobby => lobby.throwStuff && applies(lobby, 'throwStuff');
 
-// The word is chosen, by the sketcher or for them: start the clock
+// The word is chosen, by an artist or for them: start the clock
 function beginDrawing(lobby, topic, autoPicked = false) {
     clearTurnTimers(lobby);
-    lobby.players.get(lobby.currentSketcherId).hasDrawn = true;
+    lobby.picker.timesPicked++;
+    for (const player of lobby.artists) {
+        if (isPresent(lobby, player)) {
+            player.hasDrawn = true;
+            lobby.tookPart.add(player);
+        } else {
+            postponeTurn(lobby, player);
+        }
+    }
     lobby.currentTopic = topic;
     lobby.answer = answerFor(topic, lobby.mashups.get(topic));
     lobby.gameState = 'drawing';
     lobby.turnStartTime = Date.now();
     lobby.currentHint = generateHint(topic, []);
+    givePen(lobby, lobby.picker);
     
+    const artistIds = lobby.artists.map(p => p.id);
     const payload = {
         gameState: lobby.gameState,
+        sketcherName: joinNames(lobby.artists),
+        pen: penStatus(lobby),
         wordHint: lobby.currentHint,
         isMashup: isMashupTurn(lobby),
         drawTime: lobby.drawTime
     };
-    io.to(lobby.id).except(lobby.currentSketcherId).emit('topicSelected', {
+    io.to(lobby.id).except(artistIds).emit('topicSelected', {
         ...payload,
         throwsLeft: canThrowThings(lobby) ? THROWS_PER_TURN : null
     });
-    io.to(lobby.currentSketcherId).emit('topicSelected', { ...payload, topic, autoPicked });
+    io.to(artistIds).emit('topicSelected', { ...payload, topic, autoPicked });
     
     startHintTimer(lobby);
     lobby.turnTimer = setTimeout(() => endTurn(lobby), lobby.drawTime * 1000);
@@ -653,7 +864,7 @@ function nextTurnStatus(lobby) {
 // Start, stop or leave alone the countdown to the next turn, whichever the lobby now needs
 function updateNextTurnTimer(lobby) {
     if (!lobby.gameActive || lobby.gameState !== 'finished') return;
-    const shouldRun = !lobby.nextTurnPaused && connectedPlayers(lobby).length >= 2;
+    const shouldRun = !lobby.nextTurnPaused && connectedPlayers(lobby).length >= modeOf(lobby).minToContinue;
     if (shouldRun && !lobby.nextTurnTimer) {
         lobby.nextTurnAt = Date.now() + NEXT_TURN_SECONDS * 1000;
         lobby.nextTurnTimer = setTimeout(() => advanceGame(lobby), NEXT_TURN_SECONDS * 1000);
@@ -744,17 +955,18 @@ function endTurn(lobby, forceEnd = false) {
     if (!isTurnActive(lobby)) return;
     clearTurnTimers(lobby);
     
-    // Award points to sketcher based on how many people guessed
-    const sketcher = lobby.players.get(lobby.currentSketcherId);
-    if (sketcher) {
-        sketcher.score += Math.round(lobby.guesses.length * 25 * pointsFactor(lobby));
+    // Award points to the artists based on how many people guessed
+    const artists = creditedArtists(lobby);
+    for (const player of artists) {
+        player.score += Math.round(lobby.guesses.length * 25 * pointsFactor(lobby));
     }
     
     if (lobby.gameState === 'drawing') {
+        noteTeam(lobby);
         lobby.album.add(lobby.drawingData, {
             word: lobby.currentTopic,
             isMashup: isMashupTurn(lobby),
-            artist: lobby.artist,
+            artists: artists,
             solved: lobby.guesses.length > 0,
             wrongGuesses: lobby.wrongGuessCount,
             ranOut: drawTimeRemaining(lobby) < 1
@@ -766,7 +978,7 @@ function endTurn(lobby, forceEnd = false) {
     lobby.lastTurnEnd = {
         topic: lobby.currentTopic,
         isMashup: isMashupTurn(lobby),
-        sketcherName: lobby.sketcherName,
+        sketcherName: joinNames(artists),
         guesses: lobby.guesses,
         ...roundProgress(lobby),
         replayData: lobby.drawingData
@@ -818,16 +1030,20 @@ function playSabotageCard(lobby, player) {
         return;
     }
     const kind = player.sabotageCard;
-    const lastColor = lobby.drawingData.length > 0 ? lobby.drawingData[lobby.drawingData.length - 1].color : '#000000';
+    // Whoever has the pen, or is about to
+    const { holder, from, isChanging } = lobby.pen;
+    const target = isChanging ? nextWithPen(lobby) : holder;
+    const lastColor = target === holder && lobby.drawingData.length > from ? lobby.drawingData[lobby.drawingData.length - 1].color : target.lastColor;
     player.sabotageCard = null;
     lobby.sabotageActive = {
         kind,
         playerName: player.name,
+        artistName: target.name,
         color: kind === 'swap' ? randomItem(SWAP_COLORS.filter(color => color !== String(lastColor).toUpperCase())) : null,
         endsAt: Date.now() + SABOTAGE_MS[kind]
     };
     lobby.sabotageReadyAt = lobby.sabotageActive.endsAt + SABOTAGE_COOLDOWN_SECONDS * 1000;
-    io.to(lobby.id).emit('sabotage', { ...sabotageStatus(lobby), playerId: player.id, artistName: lobby.sketcherName });
+    io.to(lobby.id).emit('sabotage', { ...sabotageStatus(lobby), playerId: player.id, targetId: target.id });
 }
 
 // The effect under way, if any, and the time until the next one
@@ -838,6 +1054,7 @@ function sabotageStatus(lobby) {
         kind: lastsMs > 0 ? active.kind : null,
         color: lastsMs > 0 ? active.color : null,
         playerName: lastsMs > 0 ? active.playerName : null,
+        artistName: lastsMs > 0 ? active.artistName : null,
         lastsMs,
         readyInMs: sabotageWait(lobby)
     };
@@ -859,7 +1076,7 @@ function clearGallery(lobby) {
 // they count until they are removed; the time limit keeps that short.
 function waitingToVote(lobby) {
     return Array.from(lobby.players.values())
-        .filter(player => !lobby.votes.has(player) && lobby.album.drawings.some(drawing => drawing.artist !== player));
+        .filter(player => !lobby.votes.has(player) && lobby.album.drawings.some(drawing => !drawing.artists.includes(player)));
 }
 
 function openGallery(lobby) {
@@ -882,8 +1099,9 @@ function sendGallery(lobby, player) {
         secondsLeft: Math.max(0, (lobby.voteDeadline - Date.now()) / 1000),
         waitingFor: waitingToVote(lobby).length,
         vote: lobby.votes.get(player) || null,
-        drawings: lobby.album.drawings.map(({ id, word, isMashup, artist }) => ({
-            id, word, isMashup, artist: artist.name, avatar: artist.avatar, isMine: artist === player
+        drawings: lobby.album.drawings.map(({ id, word, isMashup, artists }) => ({
+            id, word, isMashup, artist: joinNames(artists), isMine: artists.includes(player),
+            artists: artists.map(artist => ({ name: artist.name, avatar: artist.avatar, isMe: artist === player }))
         })),
         ...awardsPayload(lobby)
     });
@@ -926,12 +1144,12 @@ function chooseAwards(lobby) {
     const counts = voteCounts(lobby);
     const award = (id, winners) => ({
         id,
-        winners: winners.slice(0, MAX_TIED_WINNERS).map(({ player, ...details }) => ({
-            name: player.name, avatar: player.avatar, playerId: player.id, ...details
+        winners: winners.slice(0, MAX_TIED_WINNERS).map(({ player, players = [player], ...details }) => ({
+            name: joinNames(players), faces: players.map(({ name, avatar }) => ({ name, avatar })), playerId: players[0].id, ...details
         })),
         more: Math.max(0, winners.length - MAX_TIED_WINNERS)
     });
-    const ofDrawing = drawing => ({ player: drawing.artist, drawingId: drawing.id, word: drawing.word });
+    const ofDrawing = drawing => ({ players: drawing.artists, drawingId: drawing.id, word: drawing.word });
     
     // A turn cut short is no failure, unless someone had a go
     const unsolved = drawings.filter(drawing => !drawing.solved && (drawing.ranOut || drawing.wrongGuesses > 0));
@@ -1006,29 +1224,35 @@ function endGame(lobby) {
 // End the turn early once every connected guesser has the word
 function endTurnIfAllGuessed(lobby) {
     if (lobby.gameState !== 'drawing') return;
-    const guessers = connectedPlayers(lobby).filter(p => p.id !== lobby.currentSketcherId);
+    const guessers = connectedPlayers(lobby).filter(p => !isArtist(lobby, p));
     if (guessers.length > 0 && guessers.every(p => p.hasGuessed)) {
         endTurn(lobby);
     }
 }
 
-// Fault tolerance: Nothing was drawn, so the sketcher may try again after everyone else, if they
-// come back in time
-function skipTurn(lobby, player) {
-    clearTurnTimers(lobby);
-    lobby.gameState = 'finished';
-    lobby.turnInRound--;
+// An artist who was gone before the drawing began may try again after everyone else, if they come
+// back in time
+function postponeTurn(lobby, player) {
     player.skippedTurns++;
     player.turnOrder += lobby.players.size + 1;
     if (player.skippedTurns >= MAX_SKIPPED_TURNS) player.hasDrawn = true;
+}
+
+// Fault tolerance: Every artist is gone and nothing was drawn
+function skipTurn(lobby) {
+    const { artists } = lobby;
+    clearTurnTimers(lobby);
+    lobby.gameState = 'finished';
+    lobby.turnInRound--;
+    artists.forEach(player => postponeTurn(lobby, player));
     
     // A dropped player gets the break to come back; one who left for good does not hold up the end
-    if (!lobby.players.has(player.id) && whatIsNext(lobby) === 'end') {
+    if (!artists.some(player => lobby.players.has(player.id)) && whatIsNext(lobby) === 'end') {
         endGame(lobby);
         return;
     }
     io.to(lobby.id).emit('roundSkipped', {
-        reason: `${player.name} left before choosing a word`,
+        reason: `${joinNames(artists)} left before choosing a word`,
         ...roundProgress(lobby)
     });
     updateNextTurnTimer(lobby);
@@ -1051,12 +1275,10 @@ function transferHost(lobby) {
 
 // Keep the game moving after a player disconnected or was removed
 function settleAfterDeparture(lobby, player) {
-    if (lobby.players.size < 2) {
+    if (lobby.players.size < modeOf(lobby).minToContinue) {
         endGame(lobby);
-    } else if (lobby.currentSketcherId === player.id && lobby.gameState === 'choosing') {
-        skipTurn(lobby, player);
-    } else if (lobby.currentSketcherId === player.id) {
-        endTurn(lobby);
+    } else if (isArtist(lobby, player)) {
+        handleArtistGone(lobby, player);
     } else {
         endTurnIfAllGuessed(lobby);
     }
@@ -1115,7 +1337,7 @@ function handlePlayerDisconnection(lobby, player) {
         players: publicPlayers(lobby),
         progress: roundProgress(lobby),
         wasHost: wasHost,
-        wasSketcher: isTurnActive(lobby) && lobby.currentSketcherId === player.id
+        wasSketcher: isArtist(lobby, player)
     });
     
     lobby.disconnectionTimeouts.set(player.id, setTimeout(() => {
@@ -1165,12 +1387,13 @@ function sanitizeDrawAction(data) {
     return action;
 }
 
-// Remove the last stroke, shape, fill or clear and return its actions
-function undoLastAction(drawingData) {
+// Remove the last stroke, shape, fill or clear and return its actions. The first ones, up to from,
+// always stay.
+function undoLastAction(drawingData, from) {
+    if (drawingData.length <= from) return [];
     const last = drawingData.pop();
-    if (!last) return [];
     const undone = [last];
-    while (last.strokeId !== undefined && drawingData.length > 0 &&
+    while (last.strokeId !== undefined && drawingData.length > from &&
            drawingData[drawingData.length - 1].strokeId === last.strokeId) {
         undone.push(drawingData.pop());
     }
@@ -1200,10 +1423,10 @@ io.on('connection', (socket) => {
         return lobby;
     };
     
-    // The sender's lobby if they are the sketcher and drawing is under way
+    // The sender's lobby if drawing is under way and they have the pen
     const sketchingLobby = () => {
         const lobby = lobbies.get(socket.lobbyId);
-        return lobby && lobby.gameState === 'drawing' && lobby.currentSketcherId === socket.id ? lobby : null;
+        return lobby && hasPen(lobby, lobby.players.get(socket.id)) ? lobby : null;
     };
     
     const leaveCurrentLobby = () => {
@@ -1279,7 +1502,7 @@ io.on('connection', (socket) => {
         if (!lobby || isTurnActive(lobby)) return;
         
         if (!lobby.gameActive) applyGameSettings(lobby, data);
-        const minPlayers = lobby.gameActive ? 2 : GAME_MODES[lobby.mode].minPlayers;
+        const minPlayers = modeOf(lobby)[lobby.gameActive ? 'minToContinue' : 'minPlayers'];
         if (connectedPlayers(lobby).length < minPlayers) {
             socket.emit('error', { message: `Need at least ${minPlayers} players to start` });
             return;
@@ -1292,6 +1515,7 @@ io.on('connection', (socket) => {
             lobby.usedWords.clear();
             lobby.players.forEach(player => {
                 player.score = 0;
+                Object.assign(player, freshPairingStats());
             });
             startRound(lobby);
         }
@@ -1301,7 +1525,7 @@ io.on('connection', (socket) => {
     
     on('selectTopic', (data) => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.gameState !== 'choosing' || lobby.currentSketcherId !== socket.id) return;
+        if (!lobby || lobby.gameState !== 'choosing' || lobby.picker !== lobby.players.get(socket.id)) return;
         
         // Validate topic is one of the provided choices
         if (!lobby.topicChoices.includes(data.topic)) {
@@ -1349,12 +1573,17 @@ io.on('connection', (socket) => {
         const lobby = sketchingLobby();
         if (!lobby) return;
         
-        const { drawingData, undoneActions } = lobby;
+        const { drawingData, undoneActions, pen } = lobby;
         if (data.type === 'undo') {
-            const undone = undoLastAction(drawingData);
+            const undone = undoLastAction(drawingData, pen.from);
             if (undone.length === 0) return;
             undoneActions.push(undone);
             socket.broadcast.to(lobby.id).emit('drawing', { type: 'undo' });
+        } else if (data.type === 'clear' && modeOf(lobby).artists > 1) {
+            // Only what was drawn since the pen changed hands. Redo brings it back in one go.
+            if (drawingData.length <= pen.from) return;
+            undoneActions.push(drawingData.splice(pen.from));
+            socket.broadcast.to(lobby.id).emit('drawing', { type: 'undo', to: pen.from });
         } else if (data.type === 'redo') {
             const redone = undoneActions.pop();
             if (!redone) return;
@@ -1386,6 +1615,12 @@ io.on('connection', (socket) => {
         socket.broadcast.to(lobby.id).emit('drawingBatch', { strokes: strokes });
     });
     
+    // The stroke under way when the pen was called back is finished, and all of it is here
+    on('penDown', (data) => {
+        const lobby = sketchingLobby();
+        if (lobby && lobby.pen.isChanging && data.stint === lobby.pen.stint) swapPen(lobby);
+    });
+    
     // Performance: Round-trip measurement via acknowledgement
     socket.on('latency', (ack) => {
         if (typeof ack === 'function') ack();
@@ -1401,18 +1636,21 @@ io.on('connection', (socket) => {
     // State a rejoining or resyncing player needs. The topic is only included if they know it.
     const gameStateFor = (lobby) => {
         const player = lobby.players.get(socket.id);
-        const isSketcher = isTurnActive(lobby) && lobby.currentSketcherId === socket.id;
-        const sketcher = lobby.players.get(lobby.currentSketcherId);
+        const isSketcher = isArtist(lobby, player);
+        const choices = isSketcher && lobby.gameState === 'choosing' ? topicChoicesFor(lobby, player) : null;
         return {
             gameState: lobby.gameState,
             ...roundProgress(lobby),
             players: publicPlayers(lobby),
             isSketcher: isSketcher,
-            sketcherName: sketcher ? sketcher.name : '',
+            sketcherName: joinNames(lobby.artists),
             hasGuessed: player.hasGuessed,
             choiceTimeRemaining: Math.max(0, (lobby.choiceDeadline - Date.now()) / 1000),
-            topicChoices: isSketcher && lobby.gameState === 'choosing' ? lobby.topicChoices : null,
-            mashups: isSketcher && lobby.gameState === 'choosing' ? [...lobby.mashups.keys()] : [],
+            topicChoices: choices ? choices.topics : null,
+            mashups: choices ? choices.mashups : [],
+            canPick: choices ? choices.canPick : false,
+            partnerName: choices ? choices.partnerName : null,
+            pen: penStatus(lobby),
             isMashup: isMashupTurn(lobby),
             currentTopic: isSketcher || player.hasGuessed ? lobby.currentTopic : null,
             wordHint: lobby.currentHint,
@@ -1433,10 +1671,10 @@ io.on('connection', (socket) => {
     
     const handleGuess = (text) => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.gameState !== 'drawing' || lobby.currentSketcherId === socket.id) return;
+        if (!lobby || lobby.gameState !== 'drawing') return;
         
         const player = lobby.players.get(socket.id);
-        if (!player || player.hasGuessed || typeof text !== 'string') return;
+        if (!player || isArtist(lobby, player) || player.hasGuessed || typeof text !== 'string') return;
         
         const guess = text.trim().replace(/\s+/g, ' ').substring(0, 200);
         if (!guess) return;
@@ -1505,7 +1743,7 @@ io.on('connection', (socket) => {
         if (isSpoiler) noteNearMiss(lobby, player, guess);
         else noteWrongGuess(lobby, player, guess);
         for (const [playerId, p] of lobby.players) {
-            if (isSpoiler && !p.hasGuessed && playerId !== socket.id && playerId !== lobby.currentSketcherId) continue;
+            if (isSpoiler && !p.hasGuessed && p !== player && !isArtist(lobby, p)) continue;
             io.to(playerId).emit('guessAttempt', {
                 playerId: socket.id,
                 playerName: player.name,
@@ -1636,7 +1874,7 @@ io.on('connection', (socket) => {
         
         if (lobby.gameState === 'drawing') {
             // Anything said by a player who is still guessing is a guess
-            if (!player.hasGuessed && socket.id !== lobby.currentSketcherId) {
+            if (!player.hasGuessed && !isArtist(lobby, player)) {
                 handleGuess(message);
                 return;
             }
@@ -1680,7 +1918,7 @@ io.on('connection', (socket) => {
         const lobby = lobbies.get(socket.lobbyId);
         const player = lobby && lobby.players.get(socket.id);
         if (!player || !canThrowThings(lobby)) return;
-        if (lobby.gameState !== 'drawing' || lobby.currentSketcherId === socket.id) return;
+        if (lobby.gameState !== 'drawing' || isArtist(lobby, player)) return;
         
         if (!THROW_ITEMS.includes(data.item)) return;
         if (!Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
@@ -1721,7 +1959,7 @@ io.on('connection', (socket) => {
         const lobby = lobbies.get(socket.lobbyId);
         const player = lobby && lobby.players.get(socket.id);
         const drawing = player && lobby.galleryPhase === 'voting' && lobby.album.find(data.id);
-        if (!drawing || drawing.artist === player) return;
+        if (!drawing || drawing.artists.includes(player)) return;
         
         lobby.votes.set(player, drawing.id);
         socket.emit('voteCounted', { id: drawing.id });
@@ -1772,7 +2010,6 @@ io.on('connection', (socket) => {
             player.id = socket.id;
             player.disconnected = false;
             lobby.players = new Map(Array.from(lobby.players.values()).map(p => [p.id, p]));
-            lobby.currentSketcherId = remap(lobby.currentSketcherId);
             lobby.hostId = remap(lobby.hostId);
             lobby.returningHostId = remap(lobby.returningHostId);
             lobby.guesses.forEach(g => {
@@ -1780,6 +2017,7 @@ io.on('connection', (socket) => {
             });
             socket.join(lobby.id);
             socket.lobbyId = lobby.id;
+            handleArtistBack(lobby, player);
         } else {
             // Removed after the grace period: rejoin as a new player if the game allows it
             const playerName = parsePlayerName(data.playerName);
@@ -1825,6 +2063,7 @@ io.on('connection', (socket) => {
             players: publicPlayers(lobby),
             progress: roundProgress(lobby)
         });
+        sendPen(lobby);
     });
     
     socket.on('disconnect', () => {

@@ -679,6 +679,11 @@ textarea { display: block; resize: vertical; min-height: 78px; }
     transform: rotate(-2deg);
 }
 .topic-choice.is-mashup::after { content: "Mash-up ×1.5"; align-self: end; font-size: 1rem; }
+/* Sharing the drawing: the partner picks, we look on */
+.shout.long { font-size: clamp(1.9rem, 5vw, 3.2rem); overflow-wrap: anywhere; }
+.is-view-only .topic-choice { cursor: default; }
+.is-view-only .topic-choice:is(:hover, :active) { transform: rotate(var(--tilt)); box-shadow: 7px 7px 0 var(--line); }
+.is-view-only .topic-choice { background: linear-gradient(#d5d8e6 40px, var(--line) 40px 44px, #fff 44px); }
 .topic-countdown, .next-round-status { font-size: 1.2rem; font-weight: 750; font-variant-numeric: tabular-nums; color: var(--on-mat); }
 
 /* 8 Game screen ----------------------------------------------------------- */
@@ -778,6 +783,13 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 #topicInfo strong { font-weight: 400; }
 #currentSketcherInfo:has(+ #topicInfo:empty) { font: 400 1.5rem/1.1 var(--display); color: var(--text); }
 
+/* Artists who swap the pen see at a glance whether they have it. One line, whatever the names, or
+   the canvas would change size with every swap. */
+.word-box:is(.has-my-pen, .awaits-pen) #currentSketcherInfo { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 750; font-variant-numeric: tabular-nums; }
+.word-box { transition: background-color .15s; }
+.word-box.has-my-pen, .word-box.has-my-pen #currentSketcherInfo { color: var(--ink); }
+.word-box.has-my-pen { background: var(--yellow); }
+
 /* One tile per letter, so a word's length can be counted at a glance */
 .word-hint { white-space: pre; letter-spacing: .15em; }
 .word-hint:has(.letter-tile), #topicInfo:has(> .letter-tile) { display: flex; justify-content: center; align-items: flex-end; gap: 4px; letter-spacing: 0; padding-top: 2px; }
@@ -826,7 +838,7 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .p-score { display: block; white-space: nowrap; font-size: .88rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 #playersScoresList li:has(.guessed-correct) { color: var(--ink); background: var(--lime); }
 #playersScoresList .guessed-correct .p-score::after { content: " ✓"; font-weight: 800; }
-#playersScoresList li.is-drawing::after {
+#playersScoresList li.is-drawing:not(.is-away)::after {
     content: "";
     flex: none;
     order: 1;
@@ -834,6 +846,7 @@ textarea { display: block; resize: vertical; min-height: 78px; }
     height: 24px;
     background: url("favicon.svg") center / contain no-repeat;
 }
+#playersScoresList li.is-waiting-for-pen:not(.is-away)::after { filter: grayscale(1); opacity: .5; }
 #playersScoresList li.is-you .p-name { text-decoration: underline 3px var(--sky); text-underline-offset: 2px; text-decoration-skip-ink: none; }
 /* the badge sits on the face here, so the name keeps its room */
 #playersScoresList .is-away { position: relative; }
@@ -900,7 +913,33 @@ textarea { display: block; resize: vertical; min-height: 78px; }
     pointer-events: none;
 }
 .canvas-note.show { display: flex; }
+.note-faces { display: flex; justify-content: center; gap: 10px; }
 .canvas-note .fx-face { width: clamp(90px, 22cqw, 170px); height: clamp(90px, 22cqw, 170px); }
+
+/* Sharing the drawing: whose pen it is */
+.canvas-wrapper.has-my-pen { outline: 5px solid var(--yellow); }
+.canvas-wrapper.awaits-pen #drawingCanvas { cursor: default; }
+.pen-cue {
+    position: absolute;
+    inset: 0;
+    z-index: 12;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font: 400 clamp(1.8rem, 9cqw, 4.2rem)/1.05 var(--display);
+    text-align: center;
+    color: #fff;
+    -webkit-text-stroke: .14em var(--ink);
+    paint-order: stroke fill;
+    pointer-events: none;
+}
+.pen-cue span { max-width: 94%; overflow: hidden; text-overflow: ellipsis; padding: .08em; animation: pop-in .35s var(--settle) backwards; }
+.pen-cue-number { font-size: 2em; color: var(--yellow); }
+.pen-cue.is-go span { color: var(--yellow); animation-name: pen-go; animation-duration: .6s; }
+/* Out of the way of whoever is drawing */
+.pen-cue.is-small { flex-direction: row; align-items: flex-start; gap: .3em; padding-top: 10px; font-size: clamp(1.2rem, 4.5cqw, 1.9rem); white-space: nowrap; }
+.pen-cue.is-small .pen-cue-number { font-size: 1.2em; margin-top: -.1em; }
 
 /* Thrown things: above the picture, below the brush. Never in the way of the pointer. */
 .throw-layer { position: absolute; inset: 0; z-index: 5; overflow: hidden; border-radius: 10px; pointer-events: none; container-type: size; }
@@ -1040,6 +1079,12 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .slider-row input { flex: 1; min-width: 0; }
 .slider-row span { flex: none; width: 4.2ch; text-align: right; font-variant-numeric: tabular-nums; }
 
+/* Our partner has the pen. The tray rests, but colours and brushes can be picked for next time. */
+.drawing-tools .tool-group { transition: opacity .2s, filter .2s; }
+.drawing-tools.is-idle { background: var(--paper-2); border-style: dashed; box-shadow: none; }
+.drawing-tools.is-idle .tool-group { opacity: .5; filter: grayscale(.45); }
+.drawing-tools.is-idle .tool-group:is(:hover, :focus-within) { opacity: 1; filter: none; }
+
 /* Reactions, and things to throw */
 .react-bar { grid-area: react; display: flex; justify-content: center; align-items: center; gap: 22px; min-width: 0; }
 .emoji-reactions { flex: 0 1 auto; display: flex; justify-content: center; align-items: center; gap: 10px; min-width: 0; }
@@ -1123,6 +1168,7 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 }
 .reveal { grid-area: reveal; text-align: center; }
 .reveal p { font-size: 1.25rem; font-weight: 700; color: var(--on-mat); }
+.reveal .revealed-artists { overflow-wrap: anywhere; }
 .reveal strong {
     display: inline-block;
     font: 400 clamp(2.6rem, 8vw, 4.6rem)/1.05 var(--display);
@@ -1165,7 +1211,7 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .rest-list .fx-face { width: 34px; height: 34px; }
 .rest-list .f-rank { font-size: 1.05rem; }
 
-#gameEndInfo { margin-top: -4px; font-size: 1.2rem; font-weight: 650; color: var(--on-mat); }
+#gameEndInfo { margin-top: -4px; text-align: center; font-size: 1.2rem; font-weight: 650; color: var(--on-mat); }
 #gameEndInfo strong { font-weight: 800; }
 .podium-container { width: min(680px, 100%); }
 .podium { display: flex; align-items: flex-end; justify-content: center; gap: 8px; overflow: hidden; padding: 8px 8px 8px 4px; }
@@ -1227,6 +1273,10 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .polaroid-artist { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding-right: 44px; font-size: .92rem; font-weight: 650; }
 .polaroid-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .polaroid-artist .fx-face { width: 26px; height: 26px; }
+/* A pair stands close together */
+.polaroid-artist .fx-face + .fx-face, .drawing-artist .fx-face + .fx-face { margin-left: -9px; }
+.polaroid-artist:has(.fx-face + .fx-face) { flex-wrap: wrap; row-gap: 2px; }
+.polaroid-artist .fx-face + .fx-face + .polaroid-name { flex: 1 0 100%; white-space: normal; overflow-wrap: anywhere; line-height: 1.15; }
 .polaroid .mashup-badge { position: absolute; left: 14px; top: 14px; }
 .vote-btn {
     flex: none;
@@ -1264,7 +1314,12 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .award-icon { position: absolute; left: 14px; top: 9px; font-size: 1.7rem; line-height: 1.1; }
 .award-winner { display: flex; align-items: center; gap: 11px; }
 .award-winner + .award-winner { margin-top: 10px; }
-.award-winner > .fx-face { width: 52px; height: 52px; }
+.award-faces { flex: none; display: flex; }
+.award-faces .fx-face { width: 52px; height: 52px; }
+.award-faces:has(.fx-face + .fx-face) { flex-direction: column; }
+.award-faces:has(.fx-face + .fx-face) .fx-face { width: 40px; height: 40px; }
+.award-faces .fx-face + .fx-face { margin: -8px 0 0 10px; }
+.award-faces:has(.fx-face + .fx-face) + .award-words b { font-size: 1.02rem; }
 .award-words { flex: 1; min-width: 0; line-height: 1.2; overflow-wrap: anywhere; }
 .award-words b { display: block; font-size: 1.12rem; font-weight: 800; }
 .award-drawing { flex: none; width: 80px; border-radius: 9px; transition: transform .35s var(--spring); }
@@ -1365,6 +1420,7 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
     22%, 46%, 70%, 92% { transform: rotate(3deg) translate(1%, -1%) scale(1.09); }
 }
 @keyframes fog-in { from { opacity: .2; } }
+@keyframes pen-go { from { opacity: 0; transform: scale(.3) rotate(-14deg); } 45% { opacity: 1; transform: scale(1.25) rotate(4deg); } 70% { transform: scale(.94) rotate(-2deg); } }
 @keyframes award-in { from { opacity: 0; transform: translateY(40px) rotate(-7deg) scale(.7); } 50% { opacity: 1; } }
 @keyframes nudge { 0%, 80%, 100% { transform: none; } 86% { transform: translateY(-6px) rotate(-3deg); } 93% { transform: scale(1.05, .92); } }
 @keyframes chat-in { from { opacity: 0; transform: translateX(-14px) scale(.94); } }

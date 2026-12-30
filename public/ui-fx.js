@@ -216,13 +216,6 @@
     const scoreList = $('playersScoresList');
     const sketcherInfo = $('currentSketcherInfo');
     let seen = new Map(); // name -> { score, top, left }
-    function markDrawing() {
-        if (!scoreList || !sketcherInfo) return;
-        const text = sketcherInfo.textContent;
-        const named = /^(.*) is (?:drawing|choosing)/s.exec(text);
-        const drawer = /^You are/.test(text) ? myName() : named && named[1];
-        for (const li of scoreList.children) li.classList.toggle('is-drawing', !!drawer && li.dataset.fxName === drawer);
-    }
     watch(scoreList, CHILDREN, list => {
         const next = new Map();
         for (const li of list.children) {
@@ -234,7 +227,6 @@
             li.prepend(face(name, li.dataset.avatar));
             li.classList.toggle('is-you', name === myName());
         }
-        markDrawing();
         for (const li of list.children) {
             const name = li.dataset.fxName;
             if (name === undefined) continue;
@@ -319,15 +311,15 @@
     const note = $('fxCanvasNote');
     watch(sketcherInfo, TEXT, () => {
         const text = sketcherInfo.textContent;
-        const waiting = /choos/i.test(text);
+        const waiting = / (?:is|are) choosing a word\.\.\.$/.test(text);
         if (note) {
             note.classList.toggle('show', waiting);
             if (waiting) {
-                const named = /^(.*) is choosing/s.exec(text);
-                note.replaceChildren(face(named ? named[1] : text, sketcherInfo.dataset.avatar), el('span', '', text));
+                const faces = el('span', 'note-faces');
+                faces.append(...JSON.parse(sketcherInfo.dataset.artists || '[]').map(({ name, avatar }) => face(name, avatar)));
+                note.replaceChildren(faces, el('span', '', text));
             }
         }
-        markDrawing();
     });
 
     /* Tools -------------------------------------------------------------- */
@@ -373,6 +365,7 @@
     watch($('topicChoices'), CHILDREN, list => {
         for (const card of list.children) {
             if (card.tagName === 'BUTTON') continue;
+            if (list.classList.contains('is-view-only')) continue; // A partner's pick
             card.setAttribute('role', 'button');
             card.tabIndex = 0;
         }
