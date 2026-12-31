@@ -9,6 +9,7 @@ const {
     isGuessTooClose, containsAnswer, hasPartOfPhrase, hasWholePhrase, partsIn, maskAnswer
 } = require('./answers');
 const { Album, SHAPE_TYPES, isBlank } = require('./album');
+const { Telephone, MAX_STEPS } = require('./telephone');
 
 const app = express();
 const server = http.createServer(app);
@@ -113,6 +114,10 @@ const GO_SECONDS = secondsFromEnv('GO_SECONDS', 8); // Impostor: how long each p
 const ACCUSE_SECONDS = secondsFromEnv('ACCUSE_SECONDS', 40); // Impostor: to talk it over and vote
 const LAST_GUESS_SECONDS = secondsFromEnv('LAST_GUESS_SECONDS', 20); // Impostor: for the one who was caught
 const UNMASK_SECONDS = secondsFromEnv('UNMASK_SECONDS', 9); // Impostor: the result
+const PASS_WRITE_SECONDS = secondsFromEnv('PASS_WRITE_SECONDS', 40); // Telephone: to write something, or describe a drawing
+const SHOW_TEXT_SECONDS = secondsFromEnv('SHOW_TEXT_SECONDS', 3.5); // Telephone: how long the show rests on a line,
+const SHOW_DRAWING_SECONDS = secondsFromEnv('SHOW_DRAWING_SECONDS', 6); // on a drawing,
+const SHOW_PAUSE_SECONDS = secondsFromEnv('SHOW_PAUSE_SECONDS', 3); // and besides that at the end of a chain
 const PEN_GRACE_MS = 1000; // For the last of a stroke to arrive once the pen is called back
 
 const ARTIST_RETURN_SECONDS = secondsFromEnv('ARTIST_RETURN_SECONDS', 8); // A drawing waits this long for an artist who dropped
@@ -137,6 +142,8 @@ const PAIRING_ATTEMPTS = 300; // Random ways to pair players up, of which the be
 //   impostor     everyone draws the same thing, except for one who isn't told what it is: see "The
 //                impostor". A round is one drawing
 //   goSeconds, twoLapsUpTo  how long and how often each of them has the pen, for the same estimate
+//   telephone    everybody works at the same time: see "Telephone". There are no turns and no points.
+//                Its fields are for the lobby's estimate
 //   afterDrawing  seconds a turn goes on besides the drawing, for the lobby's estimate
 //   settings     the lobby settings that apply: keys of lobbySettings(), plus 'packs' for the word
 //                packs and 'words' for custom words. The lobby hides the others and applies() turns
@@ -152,7 +159,7 @@ const GAME_MODES = {
     },
     tagteam: {
         name: 'Tag Team',
-        blurb: 'Two share one drawing and keep swapping the pen',
+        blurb: 'Two share a drawing and swap the pen',
         minPlayers: 4,
         minToContinue: 3,
         artists: 2,
@@ -160,7 +167,7 @@ const GAME_MODES = {
     },
     bluff: {
         name: 'Bluff',
-        blurb: 'Make up fake titles, then spot the real one',
+        blurb: 'Fake the title, then spot the real one',
         minPlayers: 4,
         minToContinue: 3,
         artists: 1,
@@ -170,7 +177,7 @@ const GAME_MODES = {
     },
     impostor: {
         name: 'Impostor',
-        blurb: 'You all draw the same thing, but one of you is faking it',
+        blurb: 'All draw together, but one is faking it',
         minPlayers: 4,
         minToContinue: 3,
         artists: EVERYONE,
@@ -179,6 +186,15 @@ const GAME_MODES = {
         twoLapsUpTo: TWO_LAPS_UP_TO,
         afterDrawing: Math.round(ROLE_SECONDS + ACCUSE_SECONDS + UNMASK_SECONDS),
         settings: ['rounds', 'packs', 'words']
+    },
+    telephone: {
+        name: 'Telephone',
+        blurb: 'Write, draw, describe and pass it on',
+        minPlayers: 3,
+        minToContinue: 2,
+        artists: 1,
+        telephone: { maxSteps: MAX_STEPS, writeSeconds: PASS_WRITE_SECONDS, showSeconds: (SHOW_TEXT_SECONDS + SHOW_DRAWING_SECONDS) / 2 },
+        settings: ['drawTime']
     }
 };
 if (process.env.TEST_MODE) {
@@ -189,7 +205,7 @@ const DEFAULT_MODE = 'classic';
 const publicModes = Object.entries(GAME_MODES).map(([id, mode]) => ({ id, ...mode }));
 const modeOf = lobby => GAME_MODES[lobby.mode];
 const isImpostorMode = lobby => Boolean(modeOf(lobby).impostor);
-const hasGuessers = lobby => !modeOf(lobby).titles && !isImpostorMode(lobby);
+const hasGuessers = lobby => !modeOf(lobby).titles && !isImpostorMode(lobby) && !modeOf(lobby).telephone;
 const applies = (lobby, setting) => modeOf(lobby).settings.includes(setting);
 
 // Fisher-Yates shuffle, in place
@@ -202,6 +218,7 @@ function shuffle(items) {
 }
 
 function wordPool(lobby) {
+    if (modeOf(lobby).telephone) return bluffPrompts;
     if (lobby.useCustomWordsOnly) return lobby.customWords;
     if (modeOf(lobby).titles) return [...bluffPrompts, ...lobby.customWords];
     const packWords = lobby.selectedCategories.flatMap(category =>
@@ -274,7 +291,7 @@ function createLobby(lobbyId, hostId) {
         returningHostId: null, // Host who dropped and gets the role back if they reconnect in time
         players: new Map(),
         doodleCount: 0, // Numbers the doodle avatars
-        gameState: 'waiting', // waiting, choosing, drawing, (writing, voting, reveal,) finished
+        gameState: 'waiting', // waiting, choosing, drawing, (writing, voting, reveal,) (accusing, lastguess, unmasked,) finished. Telephone: passing, showing
         gameActive: false, // True from the first turn until the game ends or returns to the lobby
         // Who draws this turn (or drew the last one), as player objects: those survive a rejoin, and
         // leaving. Ask isArtist() and hasPen() rather than looking here.
@@ -285,6 +302,8 @@ function createLobby(lobbyId, hostId) {
         pen: null, // While drawing: { holder, from, stint, swapsAt, isChanging }. See givePen()
         penTimer: null,
         penQueue: null, // Impostor: who has the pen after this, in order
+        telephone: null, // The game of Telephone, during it
+        show: null, // Telephone: { chain, shown }, what is on stage
         impostorRound: null, // Impostor: see newImpostorRound()
         currentTopic: null,
         answer: null, // What guesses are checked against: see answerFor()
@@ -507,7 +526,7 @@ function applyGameSettings(lobby, data) {
 }
 
 function isTurnActive(lobby) {
-    return lobby.gameState === 'choosing' || lobby.gameState === 'drawing' || isTitlePhase(lobby) || isImpostorPhase(lobby);
+    return lobby.gameState === 'choosing' || lobby.gameState === 'drawing' || isTitlePhase(lobby) || isImpostorPhase(lobby) || lobby.telephone !== null;
 }
 
 // Artists and the pen. A turn has one artist or more, depending on the mode. All of them know the
@@ -1035,6 +1054,10 @@ function artistPoints(lobby) {
 function endTurn(lobby, forceEnd = false) {
     if (!isTurnActive(lobby)) return;
     clearTurnTimers(lobby);
+    if (lobby.telephone) {
+        endTelephone(lobby);
+        return;
+    }
     
     const artists = creditedArtists(lobby);
     const forArtists = artistPoints(lobby);
@@ -1208,6 +1231,7 @@ function startTitleVote(lobby) {
 // Whether a player has done their part of this phase
 function hasHandedIn(lobby, player) {
     if (lobby.gameState === 'accusing') return lobby.impostorRound.votes.has(player);
+    if (lobby.telephone) return lobby.telephone.done.has(player);
     if (isArtist(lobby, player)) return false;
     if (isWritingOpen(lobby)) return lobby.titleRound.titles.has(player) || hasNailedIt(lobby, player) || triesLeft(lobby, player) <= 0;
     return lobby.gameState === 'voting' && (lobby.titleRound.votes.has(player) || hasNailedIt(lobby, player));
@@ -1585,6 +1609,149 @@ function impostorOutcome(lobby) {
 
 const publicOutcome = outcome => outcome && { name: outcome.player.name, caught: outcome.caught, guessedIt: outcome.guessedIt, hasLeft: outcome.hasLeft };
 
+// Telephone: see telephone.js for who does what. While the state is 'passing' everyone writes or draws
+// in private; then all chains are shown to everyone, one entry at a time ('showing'). What a player
+// made, and who made what they were given, stays secret until the show.
+const MAX_LINE_LENGTH = 80;
+const HIDDEN_LINE = '(hidden by the host)';
+
+function startTelephone(lobby) {
+    clearTurnTimers(lobby);
+    Object.assign(lobby, {
+        gameActive: true, artists: [], picker: null, pen: null, penQueue: null, currentTopic: null, answer: null, currentHint: '',
+        drawingData: [], undoneActions: [], guesses: [], titleRound: null, impostorRound: null, lastTurnEnd: null, show: null
+    });
+    lobby.players.forEach(player => {
+        player.hasGuessed = false;
+        player.scoreBefore = 0;
+    });
+    lobby.telephone = new Telephone(shuffle(connectedPlayers(lobby)), () => pickWords(lobby, 1)[0]);
+    startStep(lobby);
+}
+
+function startStep(lobby) {
+    clearTurnTimers(lobby);
+    lobby.gameState = 'passing';
+    const seconds = lobby.telephone.kind === 'draw' ? lobby.drawTime : PASS_WRITE_SECONDS;
+    lobby.phaseDeadline = Date.now() + seconds * 1000;
+    // The clients hand in what they have when their clock reaches zero
+    lobby.turnTimer = setTimeout(() => closeStep(lobby), seconds * 1000 + PEN_GRACE_MS);
+    for (const player of lobby.players.values()) io.to(player.id).emit('passTask', passTaskFor(lobby, player));
+}
+
+// Someone who dropped may be back in a moment, so they count until they have been away for a while
+const waitingForPasses = lobby => [...lobby.players.values()].filter(player => !player.isAway && lobby.telephone.isWaitingFor(player)).length;
+
+function passTaskFor(lobby, player) {
+    const { telephone } = lobby;
+    const status = {
+        step: telephone.step,
+        steps: telephone.steps,
+        secondsLeft: phaseTimeRemaining(lobby),
+        waitingFor: waitingForPasses(lobby),
+        players: publicPlayers(lobby)
+    };
+    if (!telephone.isPlaying(player)) return { ...status, kind: 'watch' };
+    const { prompt, sheet, ...task } = telephone.taskOf(player);
+    return {
+        ...status,
+        ...task,
+        prompt: prompt && { type: prompt.type, text: prompt.text, data: prompt.type === 'drawing' ? drawingOf(prompt) : undefined },
+        sheet: sheet && sheet.drawingData
+    };
+}
+
+// The packed drawing; of a sheet that was left blank, or has gone from the album, an empty one
+const drawingOf = entry => (entry.drawing ? entry.drawing.data : '[]');
+
+// After someone handed something in, took it back, or left
+function updatePassing(lobby) {
+    if (lobby.gameState !== 'passing') return;
+    const waitingFor = waitingForPasses(lobby);
+    if (waitingFor === 0 && connectedPlayers(lobby).some(player => lobby.telephone.isPlaying(player))) closeStep(lobby);
+    else io.to(lobby.id).emit('passProgress', { waitingFor, players: publicPlayers(lobby) });
+}
+
+function closeStep(lobby) {
+    const { telephone, album } = lobby;
+    telephone.closeStep((actions, player, word) => album.add(actions, {
+        word, isMashup: false, artists: [player], solved: true, wrongGuesses: 0, ranOut: false, bestFake: null, impostor: null, tomatoes: 0, roses: 0
+    }));
+    if (telephone.isOver) startShow(lobby);
+    else startStep(lobby);
+}
+
+function startShow(lobby) {
+    lobby.gameState = 'showing';
+    lobby.show = { chain: 0, shown: 0 };
+    io.to(lobby.id).emit('passShow', showFor(lobby));
+    showNext(lobby);
+}
+
+// The next entry of the chain, or the first of the next one
+function showNext(lobby) {
+    clearTurnTimers(lobby);
+    const { show, telephone: { chains } } = lobby;
+    if (show.shown === chains[show.chain].entries.length) {
+        if (show.chain === chains.length - 1) {
+            endTelephone(lobby);
+            return;
+        }
+        show.chain++;
+        show.shown = 0;
+    }
+    const { entries } = chains[show.chain];
+    const entry = entries[show.shown++];
+    const isChainOver = show.shown === entries.length;
+    const seconds = (entry.type === 'drawing' ? SHOW_DRAWING_SECONDS : SHOW_TEXT_SECONDS) + (isChainOver ? SHOW_PAUSE_SECONDS : 0);
+    lobby.turnTimer = setTimeout(() => showNext(lobby), seconds * 1000);
+    io.to(lobby.id).emit('passEntry', { ...showStatus(lobby), entry: publicEntry(entry) });
+}
+
+const publicEntry = entry => ({
+    type: entry.type,
+    text: entry.text,
+    data: entry.type === 'drawing' ? drawingOf(entry) : undefined,
+    by: entry.by && { id: entry.by.id, name: entry.by.name, avatar: entry.by.avatar }
+});
+
+function showStatus(lobby) {
+    const { show, telephone: { chains } } = lobby;
+    const { starter, entries } = chains[show.chain];
+    return {
+        chain: show.chain,
+        chains: chains.length,
+        starter: starter.name,
+        shown: show.shown,
+        isChainOver: show.shown === entries.length,
+        isLastChain: show.chain === chains.length - 1
+    };
+}
+
+// For someone who joins in the middle of it
+const showFor = lobby => ({
+    ...showStatus(lobby),
+    entries: lobby.telephone.chains[lobby.show.chain].entries.slice(0, lobby.show.shown).map(publicEntry),
+    players: publicPlayers(lobby)
+});
+
+function endTelephone(lobby) {
+    const { telephone, album } = lobby;
+    // In the gallery: chain by chain, with what the next player made of it
+    const inOrder = telephone.chains.flatMap(({ entries }) => entries.map((entry, i) => {
+        if (!entry.drawing) return null;
+        entry.drawing.word = entries[i - 1].text;
+        entry.drawing.became = entries[i + 1] ? entries[i + 1].text : null;
+        return entry.drawing;
+    }));
+    album.drawings.sort((a, b) => inOrder.indexOf(a) - inOrder.indexOf(b));
+    lobby.telephone = null;
+    lobby.show = null;
+    lobby.gameState = 'finished';
+    lobby.lastTurnEnd = { topic: null, sketcherName: '', guesses: [], ...roundProgress(lobby), replayData: [] };
+    publishTurnEnd(lobby, true);
+}
+
 // Sabotage. A correct guess earns a card for the rest of the turn. Effects are only ever shown:
 // nothing here touches the drawing.
 function clearSabotage(lobby) {
@@ -1696,8 +1863,8 @@ function sendGallery(lobby, player) {
         secondsLeft: Math.max(0, (lobby.voteDeadline - Date.now()) / 1000),
         waitingFor: waitingToVote(lobby).length,
         vote: lobby.votes.get(player) || null,
-        drawings: lobby.album.drawings.map(({ id, word, isMashup, artists, bestFake, impostor }) => ({
-            id, word, isMashup, bestFake: publicFake(bestFake), impostor: publicOutcome(impostor), artist: artistNames(artists), isMine: isOwnDrawing({ artists }, player),
+        drawings: lobby.album.drawings.map(({ id, word, isMashup, artists, bestFake, impostor, became }) => ({
+            id, word, isMashup, became: became || null, bestFake: publicFake(bestFake), impostor: publicOutcome(impostor), artist: artistNames(artists), isMine: isOwnDrawing({ artists }, player),
             artists: artists.map(artist => ({ name: artist.name, avatar: artist.avatar, isMe: artist === player }))
         })),
         ...awardsPayload(lobby)
@@ -1914,6 +2081,7 @@ function settleAfterDeparture(lobby, player) {
     updateNextTurnTimer(lobby);
     dropSuspect(lobby, player);
     updateTitlePhase(lobby);
+    updatePassing(lobby);
     updateAccusing(lobby);
     updateVoting(lobby);
 }
@@ -1997,6 +2165,7 @@ function handleLongAbsence(lobby, player) {
     if (lobby.returningHostId === player.id) lobby.returningHostId = null;
     if (closeIfDeserted(lobby)) return;
     if (!hasEnoughPlayers(lobby)) endGame(lobby);
+    updatePassing(lobby);
     updateVoting(lobby);
 }
 
@@ -2087,6 +2256,21 @@ io.on('connection', (socket) => {
         return lobby && hasPen(lobby, lobby.players.get(socket.id)) ? lobby : null;
     };
     
+    // What this player may draw on now, and send() to pass it on to those who are watching. null if
+    // there is nothing. Actions before "from" are not theirs to undo.
+    const openSheet = () => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        if (!player) return null;
+        if (lobby.telephone) {
+            const sheet = lobby.telephone.openSheet(player);
+            return sheet && { ...sheet, lobby, send: () => {} };
+        }
+        if (!hasPen(lobby, player)) return null;
+        const { drawingData, undoneActions, pen } = lobby;
+        return { lobby, drawingData, undoneActions, from: pen.from, maxActions: MAX_DRAWING_ACTIONS, send: (...message) => socket.broadcast.to(lobby.id).emit(...message) };
+    };
+    
     const leaveCurrentLobby = () => {
         const lobby = lobbies.get(socket.lobbyId);
         if (lobby) removePlayer(lobby, socket.id);
@@ -2172,7 +2356,8 @@ io.on('connection', (socket) => {
             startRound(lobby);
         }
         
-        advanceGame(lobby);
+        if (modeOf(lobby).telephone) startTelephone(lobby);
+        else advanceGame(lobby);
     });
     
     // Cuts the break after a turn short. Unlike startGame it never starts a new game, so a second click
@@ -2229,6 +2414,8 @@ io.on('connection', (socket) => {
         lobby.undoneActions = [];
         lobby.titleRound = null;
         lobby.impostorRound = null;
+        lobby.telephone = null;
+        lobby.show = null;
         lobby.penQueue = null;
         lobby.lastTurnEnd = null;
         clearSabotage(lobby);
@@ -2240,51 +2427,52 @@ io.on('connection', (socket) => {
     });
     
     on('draw', (data) => {
-        const lobby = sketchingLobby();
-        if (!lobby) return;
+        const sheet = openSheet();
+        if (!sheet) return;
         
-        const { drawingData, undoneActions, pen } = lobby;
+        const { lobby, drawingData, undoneActions, from, maxActions, send } = sheet;
         if (data.type === 'undo') {
-            const undone = undoLastAction(drawingData, pen.from);
+            const undone = undoLastAction(drawingData, from);
             if (undone.length === 0) return;
             undoneActions.push(undone);
-            socket.broadcast.to(lobby.id).emit('drawing', { type: 'undo' });
+            send('drawing', { type: 'undo' });
         } else if (data.type === 'clear' && modeOf(lobby).artists > 1) {
             // Only what was drawn since the pen changed hands. Redo brings it back in one go.
-            if (drawingData.length <= pen.from) return;
-            undoneActions.push(drawingData.splice(pen.from));
-            socket.broadcast.to(lobby.id).emit('drawing', { type: 'undo', to: pen.from });
+            if (drawingData.length <= from) return;
+            undoneActions.push(drawingData.splice(from));
+            send('drawing', { type: 'undo', to: from });
         } else if (data.type === 'redo') {
             const redone = undoneActions.pop();
             if (!redone) return;
             for (const action of redone) drawingData.push(action);
             // Sent as ordinary actions, so players who missed the undo stay in step
-            socket.broadcast.to(lobby.id).emit('drawingBatch', { strokes: redone });
+            send('drawingBatch', { strokes: redone });
         } else {
             const clean = sanitizeDrawAction(data);
             const action = clean && withinRules(lobby, clean);
-            if (!action || drawingData.length >= MAX_DRAWING_ACTIONS) return;
+            if (!action || drawingData.length >= maxActions) return;
             drawingData.push(action);
             undoneActions.length = 0;
-            socket.broadcast.to(lobby.id).emit('drawing', action);
+            send('drawing', action);
         }
     });
     
     // Performance: Handle batched stroke data
     on('drawBatch', (data) => {
-        const lobby = sketchingLobby();
-        if (!lobby || !Array.isArray(data.strokes)) return;
+        const sheet = openSheet();
+        if (!sheet || !Array.isArray(data.strokes)) return;
         
+        const { lobby, drawingData, undoneActions, maxActions, send } = sheet;
         const strokes = data.strokes
             .map(sanitizeDrawAction)
             .filter(action => action && action.type === 'line')
             .map(action => withinRules(lobby, action))
-            .slice(0, MAX_DRAWING_ACTIONS - lobby.drawingData.length);
+            .slice(0, maxActions - drawingData.length);
         if (strokes.length === 0) return;
         
-        for (const stroke of strokes) lobby.drawingData.push(stroke);
-        lobby.undoneActions.length = 0;
-        socket.broadcast.to(lobby.id).emit('drawingBatch', { strokes: strokes });
+        for (const stroke of strokes) drawingData.push(stroke);
+        undoneActions.length = 0;
+        send('drawingBatch', { strokes: strokes });
     });
     
     // The stroke under way when the pen was called back is finished, and all of it is here
@@ -2301,7 +2489,7 @@ io.on('connection', (socket) => {
     // Fault tolerance: Request timer resync from server
     on('requestTimerResync', () => {
         const lobby = lobbies.get(socket.lobbyId);
-        const isPhase = lobby && (isTitlePhase(lobby) || isImpostorPhase(lobby));
+        const isPhase = lobby && (isTitlePhase(lobby) || isImpostorPhase(lobby) || lobby.gameState === 'passing');
         if (!lobby || (lobby.gameState !== 'drawing' && !isPhase)) return;
         socket.emit('timerResync', { timeRemaining: isPhase ? phaseTimeRemaining(lobby) : drawTimeRemaining(lobby) });
     });
@@ -2337,6 +2525,8 @@ io.on('connection', (socket) => {
             chaos: publicChaos(lobby),
             role: roleFor(lobby, player),
             impostor: isImpostorPhase(lobby) ? impostorPhaseFor(lobby, player) : null,
+            passTask: lobby.gameState === 'passing' ? passTaskFor(lobby, player) : null,
+            passShow: lobby.gameState === 'showing' ? showFor(lobby) : null,
             draft: lobby.gameState === 'drawing' && lobby.titleRound && !isSketcher ? draftFor(lobby, player) : null
         };
     };
@@ -2376,6 +2566,7 @@ io.on('connection', (socket) => {
         });
         updateTitlePhase(lobby);
         updateAccusing(lobby);
+        updatePassing(lobby);
         updateVoting(lobby);
     };
     
@@ -2730,6 +2921,55 @@ io.on('connection', (socket) => {
         if (option && !option.isRemoved) removeTitle(lobby, option);
     });
     
+    // Telephone. step says which one this was meant for: it may be over by the time it gets here
+    const passingLobby = (step) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        return player && lobby.gameState === 'passing' && lobby.telephone.step === step && lobby.telephone.isPlaying(player) ? { lobby, player } : {};
+    };
+    
+    // Our line. isFinal: we pressed the button; otherwise it is what we have typed so far
+    on('passText', (data) => {
+        const { lobby, player } = passingLobby(data.step);
+        if (!lobby || typeof data.text !== 'string') return;
+        const text = Array.from(data.text.normalize('NFC').replace(/[\p{Cc}\s]+/gu, ' ').replace(/\p{C}/gu, '').replace(/(\p{M}{2})\p{M}+/gu, '$1').trim())
+            .slice(0, MAX_LINE_LENGTH).join('').trim();
+        const wasDone = lobby.telephone.done.has(player);
+        if (!lobby.telephone.write(player, text, data.isFinal === true)) return;
+        const isDone = lobby.telephone.done.has(player);
+        if (data.isFinal === true) socket.emit('passAccepted', { text, isDone });
+        if (isDone || wasDone) updatePassing(lobby);
+    });
+    
+    // Our drawing is finished, or we want to go on with it
+    on('passDrawing', (data) => {
+        const { lobby, player } = passingLobby(data.step);
+        if (!lobby || lobby.telephone.kind !== 'draw') return;
+        if (data.isDone === true && isBlank(lobby.telephone.sheets.get(player).drawingData)) {
+            socket.emit('error', { message: 'Draw something first!' });
+            return;
+        }
+        lobby.telephone.setDone(player, data.isDone === true);
+        socket.emit('passAccepted', { isDone: lobby.telephone.done.has(player) });
+        updatePassing(lobby);
+    });
+    
+    // The next entry of the show (host only). shown: what was on stage, so that two clicks don't skip one
+    on('showNext', (data) => {
+        const lobby = hostedLobby('move the show along');
+        if (lobby && lobby.gameState === 'showing' && data.chain === lobby.show.chain && data.shown === lobby.show.shown) showNext(lobby);
+    });
+    
+    // Take a rude line off the stage, and out of the gallery (host only)
+    on('hideLine', (data) => {
+        const lobby = hostedLobby('hide a line');
+        if (!lobby || lobby.gameState !== 'showing' || data.chain !== lobby.show.chain) return;
+        const entry = Number.isInteger(data.index) && data.index < lobby.show.shown && lobby.telephone.chains[data.chain].entries[data.index];
+        if (!entry || entry.type !== 'text') return;
+        entry.text = HIDDEN_LINE;
+        io.to(lobby.id).emit('lineHidden', { chain: data.chain, index: data.index, text: HIDDEN_LINE });
+    });
+    
     // Bluff and Impostor: on to the scores (host only)
     on('skipReveal', () => {
         const lobby = hostedLobby('skip the reveal');
@@ -2859,6 +3099,7 @@ io.on('connection', (socket) => {
         sendPen(lobby);
         updateTitlePhase(lobby);
         updateAccusing(lobby);
+        updatePassing(lobby);
     };
     
     socket.on('disconnect', () => {

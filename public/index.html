@@ -346,12 +346,14 @@
                     </div>
                 </div>
 
-                <!-- Bluff: writing titles, voting and the reveal. See bluff.js. Impostor: the same, see impostor.js -->
+                <!-- Bluff: writing titles, voting and the reveal. See bluff.js. Impostor and
+                     Telephone use it too: see impostor.js and telephone.js -->
                 <section id="titlePanel" class="title-panel panel hidden" aria-labelledby="titleHeading">
                     <div class="title-head">
                         <h3 id="titleHeading"></h3>
                         <span id="titleWaiting" class="title-waiting"></span>
                         <button type="button" id="skipRevealBtn" class="btn btn-small btn-quiet host-only hidden">Skip</button>
+                        <button type="button" id="nextLineBtn" class="btn btn-small host-only hidden">Next</button>
                     </div>
                     <form id="titleForm" class="title-form">
                         <input type="text" id="titleInput" maxlength="60" placeholder="Your fake title" aria-label="Your fake title" aria-describedby="titleNote" autocomplete="off" spellcheck="true" enterkeyhint="send">
@@ -493,6 +495,7 @@
             <div><dt>Tag Team</dt><dd>Two share a drawing and swap the pen every 10 seconds. Undo and clear only touch what you just drew.</dd></div>
             <div><dt>Bluff</dt><dd>The artist draws a strange title. The others make up fakes, then vote for the real one: 100 for finding it, 75 for each player you fool. Write the real title by accident and you get the 100 at once. The artist gets 50 per finder, but nothing if everybody or nobody finds it.</dd></div>
             <div><dt>Impostor</dt><dd>Everyone adds a few lines to one drawing, but one of you doesn't know the word. Then vote: 100 for spotting the impostor. They get 200 for getting away, or 100 for naming the word once caught.</dd></div>
+            <div><dt>Telephone</dt><dd>Write something, draw what you were given, describe what you were given, and pass it on. All at the same time, and no points. At the end, watch what became of it.</dd></div>
         </dl>
         <h3>Twists</h3>
         <dl class="how-modes">
@@ -589,6 +592,7 @@
     <script src="gallery.js"></script>
     <script src="bluff.js"></script>
     <script src="impostor.js"></script>
+    <script src="telephone.js"></script>
     <script src="game.js"></script>
     <script src="ui-fx.js"></script>
     <script src="avatar-picker.js"></script>

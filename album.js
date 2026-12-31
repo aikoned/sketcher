@@ -116,13 +116,15 @@ class Album {
         return this.drawings.find(drawing => drawing.id === id);
     }
     
-    // Add a drawing with whatever details the caller wants to keep. Blank sheets are left out.
+    // Add a drawing with whatever details the caller wants to keep, and return it. Blank sheets are
+    // left out.
     add(actions, details) {
         const items = pack(actions);
-        if (visibleItems(items).length === 0) return;
+        if (visibleItems(items).length === 0) return null;
         let data = JSON.stringify(items);
         if (data.length > MAX_DRAWING_BYTES) data = shrink(data, MAX_DRAWING_BYTES);
-        this.drawings.push({ ...details, id: this.nextId++, data });
+        const drawing = { ...details, id: this.nextId++, data };
+        this.drawings.push(drawing);
         this.bytes += data.length;
         
         if (this.drawings.length > MAX_ALBUM_DRAWINGS) this.bytes -= this.drawings.shift().data.length;
@@ -132,6 +134,7 @@ class Album {
             biggest.data = shrink(biggest.data, Math.floor(biggest.data.length / 2));
             this.bytes += biggest.data.length;
         }
+        return drawing;
     }
 }
 

@@ -597,7 +597,7 @@ function showMode(id) {
     if (tabWords.classList.contains('hidden')) showTab(tabGame);
     document.getElementById('customWordsLabel').textContent = currentMode.titles ? 'Your own strange titles to draw (optional)' : 'Your own words (optional)';
     document.getElementById('roundsLabel').textContent = currentMode.impostor ? 'Drawings' : 'Rounds';
-    document.getElementById('chatHeading').textContent = currentMode.titles || currentMode.impostor ? 'Chat' : 'Guesses and chat';
+    document.getElementById('chatHeading').textContent = currentMode.titles || currentMode.impostor || currentMode.telephone ? 'Chat' : 'Guesses and chat';
     updateCustomWordsWarning();
     updateGameLength();
     updateStartState();
@@ -710,6 +710,14 @@ function updateGameLength() {
     const afterDrawing = (currentMode && currentMode.afterDrawing) || 0;
     const { rounds, drawTime } = basicSettings();
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    if (isTelephone()) {
+        const { maxSteps, writeSeconds, showSeconds } = currentMode.telephone;
+        const steps = Math.min(players, maxSteps);
+        const seconds = Math.ceil(steps / 2) * writeSeconds + Math.floor(steps / 2) * drawTime + players * steps * showSeconds;
+        gameLength.textContent = players < currentMode.minPlayers ? 'Everyone draws at the same time'
+            : `${plural(players, 'chain')} of ${steps}, about ${Math.max(1, Math.round(seconds / 60))} min`;
+        return;
+    }
     if (hasImpostor()) {
         // Everyone works on the same drawing
         const goes = players <= currentMode.twoLapsUpTo ? 2 * players : players;
@@ -1068,7 +1076,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (key === 'enter' && !gameScreen.classList.contains('hidden') && !e.target.closest('button, [role="button"]')) {
         e.preventDefault();
-        if (!Bluff.focus() && !Impostor.focus()) unifiedInput.focus();
+        if (!Bluff.focus() && !Impostor.focus() && !Telephone.focus()) unifiedInput.focus();
         return;
     }
     if (!isSketcher || isChoosing) return; // A partner without the pen can get their tools ready
@@ -2575,6 +2583,8 @@ function currentTitle() {
     if (isShown(topicSelectionScreen)) return `${hasImpostor() ? 'Your secret card' : canPick ? 'Your turn! Pick a word' : 'Get ready to draw'} - Sketcher`;
     if (isShown(gameScreen)) {
         if (Bluff.phase() && Bluff.phase() !== 'drafting') return `${timerDisplay.textContent} ${Bluff.tabTitle()} - Sketcher`.trim();
+        if (Telephone.isShowing()) return 'The show - Sketcher';
+        if (Telephone.task()) return `${timerDisplay.textContent} ${Telephone.isDone() ? 'Waiting for the others' : Telephone.headline().info} - Sketcher`.trim();
         if (Impostor.phase()) return `${timerDisplay.textContent} ${Impostor.tabTitle()} - Sketcher`.trim();
         if (hasImpostor() && isChoosing) return 'Dealing the cards - Sketcher';
         if (!timerInterval || isChoosing) return `${currentSketcherName} ${isOrAre()} choosing - Sketcher`;
@@ -2723,6 +2733,10 @@ function resetRoundState() {
     Gallery.close();
     Bluff.close();
     Impostor.close();
+    Telephone.close();
+    gameScreen.classList.remove('is-telephone');
+    doneDrawingBtn.textContent = 'Done!';
+    drawingTools.classList.remove('is-idle');
     doneDrawingBtn.classList.add('hidden');
     areTitlesIn = false;
     if (unifiedInput) unifiedInput.disabled = false;
@@ -2768,6 +2782,7 @@ function updateTimerDisplay() {
         playSound('timerWarning');
     }
     if (!isChoosing) Sabotage.setTimeLeft(seconds);
+    if (seconds === 0) Telephone.handIn();
     if (!titleFlashInterval) updateTitle();
 }
 
@@ -3092,7 +3107,7 @@ function enterLobby(data) {
 socket.on('playerJoined', (data) => {
     if (data.progress) {
         showProgress(data.progress);
-        addGameMessage(data.playerId === myPlayerId ? (hasImpostor() ? "You're in from the next drawing!" : "You're in! You get a turn to draw as well") : `${data.playerName} joined the game`, 'info');
+        addGameMessage(data.playerId === myPlayerId ? (isTelephone() ? "You're in time for the show!" : hasImpostor() ? "You're in from the next drawing!" : "You're in! You get a turn to draw as well") : `${data.playerName} joined the game`, 'info');
     }
     if (data.playerId !== myPlayerId) playSound('joined');
     setPlayers(data.players);
@@ -3114,6 +3129,7 @@ function showWordPackInfo(difficulties, categories) {
 
 // "Round 1 of 2" and "Turn 3 of 5"
 function showProgress({ currentRound, totalRounds, turn, turnsInRound }) {
+    if (isTelephone()) return; // See showPassTask()
     const round = document.createElement('span');
     if (hasImpostor()) {
         round.textContent = `Drawing ${currentRound} of ${totalRounds}`;
@@ -3311,6 +3327,90 @@ function showRoleCard() {
     note.classList.remove('hidden');
 }
 
+// Telephone: see telephone.js. Everyone is busy with their own part, then the show
+const isTelephone = () => currentMode !== null && Boolean(currentMode.telephone);
+
+socket.on('passTask', (data) => {
+    resetRoundState();
+    setTool('pen');
+    if (data.step === 0) clearChat();
+    showPassTask(data);
+    playSound(data.kind === 'watch' ? 'roundStart' : 'yourTurn');
+    if (data.kind !== 'watch') flashTitle();
+});
+
+function showPassTask(data) {
+    Telephone.showTask(data);
+    gameScreen.classList.add('is-telephone');
+    setPlayers(data.players);
+    showPassProgress(`Step ${data.step + 1} of ${data.steps}`);
+    isSketcher = data.kind === 'draw';
+    if (isSketcher) setDrawing(data.sheet);
+    else setDrawing(data.kind === 'describe' ? Gallery.unpack(data.prompt.data) : []);
+    drawingTools.classList.toggle('hidden', !isSketcher);
+    doneDrawingBtn.classList.toggle('hidden', !isSketcher);
+    renderPassTask();
+    startTimer(data.secondsLeft);
+    showScreen(gameScreen);
+    if (hasKeyboard && !document.querySelector('dialog[open]')) Telephone.focus();
+}
+
+function showPassProgress(text) {
+    const span = document.createElement('span');
+    span.textContent = text;
+    roundInfo.replaceChildren(span);
+}
+
+// After we handed something in, or took it back
+function renderPassTask() {
+    const { info, text } = Telephone.headline();
+    currentSketcherInfo.textContent = info;
+    showTopic('', text);
+    canDraw = isSketcher && !Telephone.isDone();
+    drawingTools.classList.toggle('is-idle', isSketcher && !canDraw);
+    doneDrawingBtn.textContent = Telephone.isDone() ? 'Keep drawing' : 'Done!';
+    updateUndoButtons();
+    updateBrushCursor();
+}
+
+socket.on('passAccepted', (data) => {
+    if (!Telephone.task()) return;
+    Telephone.accept(data);
+    renderPassTask();
+    playSound('reaction');
+});
+socket.on('passProgress', (data) => {
+    setPlayers(data.players);
+    Telephone.setWaiting(data.waitingFor);
+});
+
+socket.on('passShow', (data) => {
+    resetRoundState();
+    showPassShow(data);
+});
+
+function showPassShow(data) {
+    setPlayers(data.players);
+    gameScreen.classList.add('is-telephone');
+    drawingTools.classList.add('hidden');
+    Telephone.showChain(data);
+    renderPassShow(data);
+    showScreen(gameScreen);
+}
+
+function renderPassShow({ chain, chains }) {
+    showPassProgress(`Chain ${chain + 1} of ${chains}`);
+    const { info, text } = Telephone.headline();
+    currentSketcherInfo.textContent = info;
+    showTopic('', text);
+}
+
+socket.on('passEntry', (data) => {
+    Telephone.addEntry(data);
+    renderPassShow(data);
+});
+socket.on('lineHidden', Telephone.hideLine);
+
 socket.on('impostorPhase', (data) => {
     if (Impostor.phase() !== data.phase) playSound(data.phase === 'accusing' ? 'roundStart' : 'reaction');
     showImpostorPhase(data);
@@ -3412,6 +3512,11 @@ function showDrawingPhase(topic, wordHint, secondsLeft, draft) {
 const makesTitles = () => currentMode !== null && Boolean(currentMode.titles);
 
 doneDrawingBtn.addEventListener('click', () => {
+    if (Telephone.task()) {
+        finishStroke();
+        socket.emit('passDrawing', { step: Telephone.task().step, isDone: !Telephone.isDone() });
+        return;
+    }
     if (!canDraw) return;
     finishStroke();
     socket.emit('finishDrawing');
@@ -3630,6 +3735,7 @@ function showGameEndScreen(scores, topic) {
     showScreen(gameEndScreen);
     // They land one after the other: see .podium-place in style.css
     clearTimeout(podiumTimeout);
+    if (isTelephone()) return; // Goes straight to the gallery
     const steps = Math.min(3, scores.length);
     const land = (step) => {
         if (gameEndScreen.classList.contains('hidden')) return;
@@ -3700,6 +3806,14 @@ function applyRoundState(data) {
     setRole(data.role || null);
     setChaos(data.chaos || null);
     
+    if (data.passTask) {
+        showPassTask(data.passTask);
+        return;
+    }
+    if (data.passShow) {
+        showPassShow(data.passShow);
+        return;
+    }
     if (data.gameState === 'choosing') {
         if (role) showRoleCard();
         if (data.topicChoices) showTopicChoices({ ...data, topics: data.topicChoices });
@@ -3918,7 +4032,7 @@ socket.on('playerReconnected', (data) => {
 
 // Fault tolerance: Handle full game state resync
 socket.on('gameStateResync', (data) => {
-    if (data.gameState !== 'choosing' && data.gameState !== 'drawing' && !data.titles && !data.impostor) return;
+    if (data.gameState !== 'choosing' && data.gameState !== 'drawing' && !data.titles && !data.impostor && !data.passTask && !data.passShow) return;
     applyRoundState(data);
     addGameMessage('Game state synced with server', 'info');
 });

@@ -176,6 +176,9 @@ const Gallery = (() => {
         $('endTabs').classList.toggle('hidden', drawings.length === 0);
         if (phase === 'voting') clock = setInterval(renderClock, 250);
         renderVoting();
+        // Without points there is no podium
+        $('tabPodium').classList.toggle('hidden', isTelephone() && drawings.length > 0);
+        if (isTelephone() && drawings.length > 0) showTab($('tabGallery'));
     }
 
     function galleryCard(drawing) {
@@ -191,6 +194,7 @@ const Gallery = (() => {
         watch.append(thumb(drawing), word, by);
         if (drawing.isMashup) watch.append(el('span', 'mashup-badge', 'Mash-up'));
         if (showsFake(drawing)) watch.append(el('span', 'polaroid-fake', fakeCaption(drawing)));
+        if (drawing.became) watch.append(el('span', 'polaroid-fake', `Became: “${drawing.became}”`));
         if (drawing.impostor) watch.append(el('span', 'polaroid-fake', Impostor.caption(drawing.impostor)));
         watch.addEventListener('click', () => openDrawing(drawing));
         card.append(watch, voteButton(drawing));
@@ -335,7 +339,7 @@ const Gallery = (() => {
         open = { drawing, actions: null };
         $('drawingWord').textContent = drawing.word;
         $('drawingArtist').replaceChildren(...faces(drawing.artists.slice(0, MAX_FACES)), el('span', '', `drawn by ${artistNames(drawing, 'you')}`));
-        $('drawingFake').textContent = showsFake(drawing) ? fakeCaption(drawing) : Impostor.caption(drawing.impostor);
+        $('drawingFake').textContent = showsFake(drawing) ? fakeCaption(drawing) : drawing.became ? `Became: “${drawing.became}”` : Impostor.caption(drawing.impostor);
         $('drawingFake').classList.toggle('hidden', !$('drawingFake').textContent);
         $('drawingVote').replaceChildren(voteButton(drawing));
         $('drawingNote').textContent = '';
