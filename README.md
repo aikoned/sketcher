@@ -10,8 +10,11 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 - **Fair Rounds**: Every player draws once per round, in a random order (1 to 10 rounds, 2 by default)
 - **Topic Choices**: Sketcher gets 3 topics and 15 seconds to choose; after that one is picked for them
 - **Automatic Turns**: The next turn starts by itself after 10 seconds; the host can pause it or start early
-- **Word Packs**: 10 categories in 3 difficulties, plus your own words, with no repeats within a game
+- **Word Packs**: 10 categories in 3 difficulties, plus your own words, with no repeats until they run out
 - **Forgiving Guesses**: Capitals, accents, spaces, punctuation and "a/an/the" don't matter, and common alternatives count. For topics like "Duck in Boots" other wordings do too, such as "duck wearing boots". A near miss or part of the answer tells only the player who guessed it
+- **Hurry Up**: Once 75% of the guessers have the word, the others get 20 more seconds at most
+- **Join Any Time**: Latecomers can join a running game with the code. They can guess right away and get their own turn to draw
+- **Play Again**: Start another game with the same settings straight from the podium. The lobby suggests fewer rounds when a game would take over half an hour
 - **Real-time Drawing**: All players see the drawing as it happens
 - **Competitive Scoring**: 
   - Guessers earn points based on speed and order (100pts for first, decreasing by 20pts per position)
@@ -22,13 +25,13 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 - **Avatars**: Pick one of 12 faces or doodle your own; the host can swap a rude doodle for an ordinary face
 - **Throw Stuff**: Guessers can throw tomatoes, roses and confetti at the drawing, 10 per turn. They splat, slide off and never touch the drawing itself. The host can turn it off, and muted players' throws are hidden
 - **Tag Team**: Two partners draw the same word on the same canvas and swap the pen every 10 seconds, with a countdown and a sound so nobody misses their go. Undo and Clear only reach what you drew since you got the pen, so partners can't wipe each other's work. Both earn the sketcher's points
-- **Bluff**: The artist draws something like "Penguin with a secret". Everyone else writes a fake title, then votes for the one they think is real. The fakes are unmasked one at a time before the real title appears. Finding the real title is worth 100, each player your fake fools is worth 50, and the artist gets 50 per finder, but nothing if everyone or nobody finds it. The host can remove a rude title
+- **Bluff**: The artist draws something like "Penguin with a secret". Everyone else writes a fake title, during the drawing or after it, then votes for the one they think is real. The fakes are unmasked one at a time before the real title appears. Finding the real title is worth 100, each player your fake fools is worth 75, and the artist gets 50 per finder, but nothing if everyone or nobody finds it. Write the real title by accident and you get the 100 at once, but no vote. The host can remove a rude title
 - **Mash-up Words**: Optional two-word mash-ups such as "Penguin Piano", worth 1.5x points to guessers and the sketcher. Either word order counts, and getting one word right tells only you
 - **Sabotage**: Optional. A correct guess earns a random card for that turn: Wobble shakes the sketcher's view, Colour Swap changes their brush (in Tag Team, of whoever has the pen), Fog blurs the picture for players still guessing. Cards only change what people see, never the drawing. They need someone left to guess, so games of two never get any
 - **Gallery and Awards**: After the game, look through every drawing, replay or save any of them, and vote for a favourite. Then come the silly awards: Accidental Picasso, Speed Demon, So Close, Nobody Got It and Best Wrong Guess (the host can hide that one). Bluff has its own: Master Bluffer, Human Lie Detector and Too Gullible, and the gallery shows each drawing's best fake
 - **Replays**: Watch a drawing again after each turn, or save it as a picture
 - **Clips**: Save a 6-second time-lapse of a drawing with the word and the artist's name (MP4 or WebM, depending on the browser; a picture where video isn't supported)
-- **Reconnecting**: Rejoin after a dropped connection or a refresh with your score and your turn kept
+- **Reconnecting**: Your seat, score and turn are kept until the game is over, whether you refresh, lose the connection or close the tab. After that, join with the same name in the same browser
 - **Remembered Settings**: The host's game settings and custom words are saved in their browser
 - **Responsive Design**: Works on desktop and mobile devices
 
@@ -83,6 +86,9 @@ Other optional environment variables:
 | `WRITE_SECONDS` | 30 | Bluff: time to write a fake title |
 | `TITLE_VOTE_SECONDS` | 20 | Bluff: time to vote for the real title |
 | `REVEAL_SECONDS` | 11.5 | Bluff: longest the reveal can take |
+| `HURRY_SECONDS` | 20 | Time left once 75% of the guessers have the word |
+| `AWAY_SECONDS` | 30 | How long a dropped player counts as present; after that nothing waits for them |
+| `ARTIST_RETURN_SECONDS` | 8 | How long a drawing waits for an artist who dropped |
 | `VOTE_SECONDS` | 60 | Time to vote in the gallery |
 | `SABOTAGE_COOLDOWN_SECONDS` | 5 | Wait after one sabotage before the next |
 | `ALLOWED_ORIGINS` | same origin only | Comma-separated list of other origins allowed to connect |
@@ -95,14 +101,14 @@ npm install
 npm test
 ```
 
-The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies (joining, settings, the host, rejoining, starting over, malformed messages), players who come and go during turns, and which guesses count.
+The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies (joining, settings, the host, rejoining, starting over, malformed messages), players who come and go during turns, joining late, seats, the hurry-up, Bluff's titles, and which guesses count.
 
 ### Game modes
 Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description, the fewest players to start and to carry on, how many draw together (`artists`), whether titles are written and voted on instead of guessed (`titles`), the seconds that follow the drawing (`afterDrawing`, for the estimated game length) and which settings apply. In `settings`, `packs` is the word packs and `words` is the host's own words. The lobby shows a picker when there is more than one.
 
 - **Classic**: one player draws.
 - **Tag Team**: players who haven't drawn this round are paired up, with new partners each round where possible. With an odd number, the last one draws with someone who has already had a turn. If a partner drops out, the other keeps the pen and swapping resumes when they return. With three players left the game goes on (a pair and one guesser); with two it ends.
-- **Bluff**: a turn goes choosing, drawing, writing, voting, reveal. Each phase ends early once every connected player who has to act has done so. A title too close to the real one is refused, and each player has 4 tries per turn. Matching fakes are merged and their authors all score. With fewer than 3 titles, made-up ones from "The house" are added. If the artist leaves, the turn carries on with what they drew, or is skipped if the canvas is empty. With two players left the game ends. Points are the `TITLE_POINTS` constants.
+- **Bluff**: a turn goes choosing, drawing, writing, voting, reveal. Each phase ends early once every connected player who has to act has done so. Titles are accepted from the start of the drawing, and writing is skipped if everyone has one by the end of it. A title too close to the real one counts as finding it: that player gets their points, is told the title in private, and can't write, vote or chat until the reveal. Each player has 4 tries per turn. Matching fakes are merged and their authors all score. With fewer than 3 titles, made-up ones from "The house" are added. If the artist leaves, the turn carries on with what they drew, or is skipped if the canvas is empty. With two players left the game ends. Points are the `TITLE_POINTS` constants.
 
 The rest of the server doesn't look at the mode by name. It asks `isArtist(lobby, player)` (knows the word, doesn't guess) and `hasPen(lobby, player)` (may change the drawing).
 
@@ -142,6 +148,7 @@ Sketcher/
 ## Security Features
 - Input validation on all user data
 - Host-only game start authorization
+- Players who were kicked can't rejoin that lobby from the same browser for 5 minutes
 - Drawing data validation to prevent malicious input
 - Doodle avatars are small lists of whole numbers, never images or markup
 - Limits on how often and how much players can throw

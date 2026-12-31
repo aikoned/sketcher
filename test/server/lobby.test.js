@@ -75,7 +75,10 @@ describe('lobby', () => {
         const turn = await lobby.startDrawing();
         const stranger = await game.connect('Stranger');
         await stranger.send('rejoinLobby', { lobbyId: lobby.id, playerName: turn.artist.name });
-        assert.ok(!stranger.last('rejoinSuccess'));
+        const seat = stranger.last('rejoinSuccess');
+        assert.equal(seat.isSketcher, false, 'they are someone new');
+        assert.equal(seat.currentTopic, null);
+        assert.ok(turn.artist.connected && !turn.artist.count('kicked'));
 
         const personal = ['lobbyCreated', 'lobbyJoined', 'rejoinSuccess'];
         for (const player of lobby.players) {

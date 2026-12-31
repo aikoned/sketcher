@@ -159,6 +159,21 @@ const connectionStatus = document.getElementById('connectionStatus');
 const connectionMessage = document.getElementById('connectionMessage');
 const reconnectBtn = document.getElementById('reconnectBtn');
 
+// Tells the server that this is the same browser, so that a closed tab doesn't cost a player their seat
+function getClientId() {
+    try {
+        let id = localStorage.getItem('sketcher_clientId');
+        if (!id) {
+            id = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+            localStorage.setItem('sketcher_clientId', id);
+        }
+        return id;
+    } catch (e) {
+        return null; // No storage: they join as someone new
+    }
+}
+const clientId = getClientId();
+
 // New feature elements
 const darkModeToggle = document.getElementById('darkModeToggle');
 const saveDrawingBtn = document.getElementById('saveDrawingBtn');
@@ -314,6 +329,7 @@ const DEFAULT_SETTINGS = {
 const MIN_CUSTOM_WORDS = 3; // Needed to play with custom words only
 const MIN_MASHUP_WORDS = 3; // Of those, single words needed for mash-ups
 const TURN_BREAK_SECONDS = 10; // Between turns; only used to estimate the length of a game
+const LONG_GAME_MINUTES = 30; // Suggest fewer rounds for games that take longer
 
 // QOL: Load persistent settings from localStorage
 function loadPersistentSettings() {
@@ -411,7 +427,7 @@ let tabHiddenTime = 0;
 // Event Listeners
 function createLobby() {
     const name = readPlayerName();
-    if (name) socket.emit('createLobby', { playerName: name, avatar: myAvatar });
+    if (name) socket.emit('createLobby', { playerName: name, avatar: myAvatar, clientId });
 }
 
 function joinLobby() {
@@ -421,7 +437,7 @@ function joinLobby() {
         showWelcomeError(`Lobby codes are ${LOBBY_CODE_LENGTH} letters and numbers`, lobbyIdInput);
         return;
     }
-    socket.emit('joinLobby', { playerName: name, avatar: myAvatar, lobbyId: lobbyIdInput.value });
+    socket.emit('joinLobby', { playerName: name, avatar: myAvatar, clientId, lobbyId: lobbyIdInput.value });
 }
 
 const LOBBY_CODE_LENGTH = 6;
@@ -661,6 +677,7 @@ const CUSTOM_WORDS_PLACEHOLDER = customWordsInput.placeholder;
 
 // "5 players x 2 rounds = 10 turns, about 17 min"
 function updateGameLength() {
+    fewerRoundsBtn.classList.add('hidden');
     const players = currentPlayers.filter(p => !p.disconnected).length;
     const inPairs = currentMode !== null && currentMode.artists === 2;
     const afterDrawing = (currentMode && currentMode.afterDrawing) || 0;
@@ -674,7 +691,19 @@ function updateGameLength() {
     const turns = drawings * rounds;
     const minutes = Math.max(1, Math.round(turns * (drawTime + afterDrawing + TURN_BREAK_SECONDS) / 60));
     gameLength.textContent = `${plural(drawings, inPairs ? 'pair' : 'player')} × ${plural(rounds, 'round')} = ${plural(turns, 'turn')}, about ${minutes} min`;
+    if (!isHost || isBetweenTurns || rounds < 2 || minutes <= LONG_GAME_MINUTES) return;
+    fewerRounds = Math.max(1, Math.floor(LONG_GAME_MINUTES * rounds / minutes));
+    fewerRoundsBtn.textContent = `Long game! Play ${plural(fewerRounds, 'round')}?`;
+    fewerRoundsBtn.classList.remove('hidden');
 }
+
+const fewerRoundsBtn = document.getElementById('fewerRoundsBtn');
+let fewerRounds = 1;
+fewerRoundsBtn.addEventListener('click', () => {
+    roundsInput.value = fewerRounds;
+    roundsInput.dispatchEvent(new Event('change', { bubbles: true }));
+    roundsInput.focus({ preventScroll: true }); // The button is gone
+});
 
 clearCanvasBtn.addEventListener('click', () => {
     if (!canDraw) return;
@@ -1062,7 +1091,7 @@ async function confirmLeave() {
     const inLobby = !lobbyScreen.classList.contains('hidden');
     const agreed = await askConfirm({
         title: inLobby ? 'Leave the lobby?' : 'Leave the game?',
-        text: inLobby ? 'You can come back with the lobby code.' : "You will lose your points, and you can't rejoin until this game is over.",
+        text: inLobby ? 'You can come back with the lobby code.' : 'You will lose your points. You can join again with the lobby code.',
         action: 'Leave'
     });
     if (agreed) socket.emit('leaveLobby');
@@ -1077,8 +1106,8 @@ const hasDoodle = player => Boolean(player.avatar) && player.avatar.startsWith('
 async function confirmKick(player) {
     const answer = await askConfirm({
         title: `Kick ${player.name}?`,
-        text: hasDoodle(player) ? 'They will be removed from the lobby. If only their doodle is the problem, you can replace it with an ordinary face.'
-            : 'They will be removed from the lobby.',
+        text: hasDoodle(player) ? 'They will be removed, and can\'t come back for 5 minutes. If only their doodle is the problem, you can replace it with an ordinary face.'
+            : "They will be removed, and can't come back for 5 minutes.",
         action: 'Kick',
         alternative: hasDoodle(player) ? 'Reset doodle' : ''
     });
@@ -1450,7 +1479,17 @@ if (backToLobbyBtn) {
     });
 }
 
-// Handle return to lobby broadcast from server
+// Straight into another game with the same settings
+const playAgainBtn = document.getElementById('playAgainBtn');
+playAgainBtn.addEventListener('click', async () => {
+    const agreed = !Gallery.isVoting() || await askConfirm({
+        title: 'Skip the vote?',
+        text: 'Not everyone has picked a favourite drawing yet. A new game clears the gallery.',
+        action: 'Play again'
+    });
+    if (agreed) socket.emit('startGame', basicSettings());
+});
+
 // A new host had to wait for these while a word on the list could be one they had to find. They are
 // not saved in this browser: that would replace the new host's own.
 socket.on('customWords', (data) => {
@@ -1466,6 +1505,7 @@ function showCustomWords(words) {
     customWordsInput.placeholder = areWordsHidden ? 'Hidden until the game is over: one of them may come up' : CUSTOM_WORDS_PLACEHOLDER;
 }
 
+// Handle return to lobby broadcast from server
 socket.on('returnedToLobby', () => {
     resetRoundState();
     showLobby();
@@ -2474,7 +2514,7 @@ function currentTitle() {
     const isShown = screen => !screen.classList.contains('hidden');
     if (isShown(topicSelectionScreen)) return `${canPick ? 'Your turn! Pick a word' : 'Get ready to draw'} - Sketcher`;
     if (isShown(gameScreen)) {
-        if (Bluff.phase()) return `${timerDisplay.textContent} ${Bluff.tabTitle()} - Sketcher`.trim();
+        if (Bluff.phase() && Bluff.phase() !== 'drafting') return `${timerDisplay.textContent} ${Bluff.tabTitle()} - Sketcher`.trim();
         if (!timerInterval || isChoosing) return `${currentSketcherName} ${isOrAre()} choosing - Sketcher`;
         return `${timerDisplay.textContent} ${canDraw ? 'Draw!' : isSketcher ? 'Your pen soon' : makesTitles() ? 'Watch the drawing' : canGuess ? 'Guess the word' : 'You got it'} - Sketcher`;
     }
@@ -2510,6 +2550,7 @@ function updateHostControls() {
     startGameBtn.classList.toggle('hidden', !isHost);
     endGameBtn.classList.toggle('hidden', !isHost);
     newRoundBtn.classList.toggle('hidden', !isHost);
+    playAgainBtn.classList.toggle('hidden', !isHost);
     if (backToLobbyBtn) backToLobbyBtn.classList.toggle('hidden', !isHost);
     document.body.classList.toggle('is-host', isHost); // For .host-only
     updateBreakControls();
@@ -2524,6 +2565,8 @@ function updateStartState() {
     const missing = minPlayers - currentPlayers.filter(p => !p.disconnected).length;
     const reason = missing > 0 ? `Need ${missing} more ${missing === 1 ? 'player' : 'players'} to start${minPlayers > 2 ? ` ${currentMode.name}` : ''}` : '';
     startGameBtn.disabled = missing > 0;
+    playAgainBtn.disabled = missing > 0;
+    playAgainBtn.textContent = missing > 0 ? `Need ${missing} more to play again` : 'Play again';
     newRoundBtn.disabled = currentPlayers.filter(p => !p.disconnected).length < minToContinue;
     
     const host = currentPlayers.find(p => p.isHost);
@@ -2614,6 +2657,7 @@ function resetRoundState() {
     Gallery.close();
     Bluff.close();
     doneDrawingBtn.classList.add('hidden');
+    areTitlesIn = false;
     if (unifiedInput) unifiedInput.disabled = false;
     sendUnifiedBtn.disabled = false;
 }
@@ -2801,6 +2845,7 @@ socket.on('connect', () => {
         socket.emit('rejoinLobby', {
             lobbyId: savedLobbyId,
             playerName: sessionStorage.getItem('playerName'),
+            clientId,
             avatar: myAvatar, // Used if we have to join again as a new player
             rejoinToken: sessionStorage.getItem('rejoinToken')
         });
@@ -2940,10 +2985,29 @@ socket.on('lobbyJoined', (data) => {
     customWordsInput.value = '';
     customWordsInput.placeholder = CUSTOM_WORDS_PLACEHOLDER;
     applySettingsFromServer(data.settings);
-    showLobby();
+    enterLobby(data);
 });
 
+// Show whatever the lobby we joined or came back to is doing
+function enterLobby(data) {
+    resetRoundState();
+    currentPlayers = data.players;
+    updateHostControls();
+    if (data.gameState === 'waiting') {
+        showLobby();
+    } else if (data.gameState === 'finished') {
+        // Followed by roundEnded unless the last round was skipped
+        showLobby(true);
+    } else {
+        applyRoundState(data);
+    }
+}
+
 socket.on('playerJoined', (data) => {
+    if (data.progress) {
+        showProgress(data.progress);
+        addGameMessage(data.playerId === myPlayerId ? "You're in! You get a turn to draw as well" : `${data.playerName} joined the game`, 'info');
+    }
     setPlayers(data.players);
 });
 
@@ -3077,7 +3141,7 @@ socket.on('topicSelected', (data) => {
     setDrawing([]);
     currentSketcherName = data.sketcherName;
     setPen(data.pen);
-    showDrawingPhase(data.topic, data.wordHint, data.drawTime);
+    showDrawingPhase(data.topic, data.wordHint, data.drawTime, data.draft);
     updateUndoButtons();
     if (pen && isSketcher) announcePen();
     mashupBadge.classList.toggle('hidden', !data.isMashup);
@@ -3085,8 +3149,9 @@ socket.on('topicSelected', (data) => {
     if (data.autoPicked) addGameMessage(`Time's up! We picked "${data.topic}" for you`, 'warning');
 });
 
-// topic is only known to the sketcher and to players who have guessed it
-function showDrawingPhase(topic, wordHint, secondsLeft) {
+// topic is only known to the sketcher and to players who have guessed it. draft: our title so far,
+// in Bluff
+function showDrawingPhase(topic, wordHint, secondsLeft, draft) {
     isChoosing = false;
     canDraw = isSketcher && hasPen();
     canGuess = !isSketcher && !hasGuessedCorrectly && !makesTitles();
@@ -3106,7 +3171,7 @@ function showDrawingPhase(topic, wordHint, secondsLeft) {
     } else {
         currentSketcherInfo.textContent = `${currentSketcherName} ${isOrAre()} drawing...`;
         if (makesTitles()) {
-            showTopic('', 'Get a fake title ready!');
+            showTopic('', topic || 'Make up a fake title!');
             if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
         } else if (hasGuessedCorrectly) {
             showGuessedTopic(topic);
@@ -3118,11 +3183,13 @@ function showDrawingPhase(topic, wordHint, secondsLeft) {
         }
     }
     startTimer(secondsLeft);
+    if (draft) Bluff.show({ phase: 'drafting', waitingFor: 0, ...draft }, false);
     showScreen(gameScreen);
+    if (draft && hasKeyboard && !document.querySelector('dialog[open]')) Bluff.focus();
     if (canGuess && hasKeyboard && !document.querySelector('dialog[open]')) unifiedInput.focus();
 }
 
-// Bluff: nobody guesses. The others make up titles once the drawing is done: see bluff.js
+// Bluff: nobody guesses. The others make up titles: see bluff.js
 const makesTitles = () => currentMode !== null && Boolean(currentMode.titles);
 
 doneDrawingBtn.addEventListener('click', () => {
@@ -3132,6 +3199,7 @@ doneDrawingBtn.addEventListener('click', () => {
 });
 
 let ownTopic = ''; // What we are drawing
+let areTitlesIn = false; // Bluff, while we draw: everyone has made one up
 
 socket.on('titlePhase', (data) => {
     playSound(data.phase === 'writing' ? 'roundStart' : 'reaction');
@@ -3168,10 +3236,7 @@ function showTitlePhase(data) {
         }
     }
     
-    const isSilent = isSketcher && data.phase !== 'reveal';
-    unifiedInput.disabled = isSilent;
-    sendUnifiedBtn.disabled = isSilent;
-    unifiedInput.placeholder = isSilent ? 'Shh! No hints now' : 'Type a message...';
+    setSilent((isSketcher || Boolean(data.nailed)) && data.phase !== 'reveal');
     
     if (data.phase === 'reveal') stopTimer();
     else startTimer(data.secondsLeft);
@@ -3179,6 +3244,20 @@ function showTitlePhase(data) {
     if (isNew && hasKeyboard && !unifiedInput.value && !document.querySelector('dialog[open]')) Bluff.focus();
 }
 
+// Those who know the answer can't chat while the others are looking for it
+function setSilent(isSilent) {
+    unifiedInput.disabled = isSilent;
+    sendUnifiedBtn.disabled = isSilent;
+    unifiedInput.placeholder = isSilent ? 'Shh! No hints now' : 'Type a message...';
+}
+
+// The title we made up was the real one. Only we are told.
+socket.on('titleNailed', (data) => {
+    Bluff.setNailed(data.topic);
+    showTopic('', data.topic);
+    if (Bluff.phase() === 'writing') setSilent(true);
+    playSound('correctGuess');
+});
 socket.on('titleAccepted', Bluff.setTitle);
 socket.on('titleRejected', Bluff.refuse);
 socket.on('titleVoteCounted', (data) => {
@@ -3189,6 +3268,8 @@ socket.on('titleRemoved', (data) => Bluff.remove(data.id));
 socket.on('titleProgress', (data) => {
     setPlayers(data.players);
     Bluff.setWaiting(data.waitingFor);
+    if (canDraw && data.waitingFor === 0 && !areTitlesIn) addGameMessage("Everyone's title is in! Press Done when you like your drawing", 'info');
+    areTitlesIn = data.waitingFor === 0;
 });
 socket.on('fakeHidden', (data) => Gallery.hideFake(data.id));
 
@@ -3367,17 +3448,7 @@ socket.on('rejoinSuccess', (data) => {
     applySettingsFromServer(data.settings);
     if (data.customWords !== undefined) showCustomWords(data.customWords);
     
-    resetRoundState();
-    currentPlayers = data.players;
-    updateHostControls();
-    if (data.gameState === 'waiting') {
-        showLobby();
-    } else if (data.gameState === 'finished') {
-        // Followed by roundEnded unless the last round was skipped
-        showLobby(true);
-    } else {
-        applyRoundState(data);
-    }
+    enterLobby(data);
     
     addGameMessage('Successfully reconnected to the game!', 'info');
 });
@@ -3403,7 +3474,7 @@ function applyRoundState(data) {
             showTitlePhase(data.titles);
             return;
         }
-        showDrawingPhase(data.currentTopic, data.wordHint, data.drawTimeRemaining);
+        showDrawingPhase(data.currentTopic, data.wordHint, data.drawTimeRemaining, data.draft);
         updateUndoButtons();
         setThrowsLeft(data.throwsLeft);
         mashupBadge.classList.toggle('hidden', !data.isMashup);
@@ -3552,6 +3623,17 @@ socket.on('settingsChanged', (data) => {
 // Performance: Handle server timer tick for authoritative time sync
 socket.on('timerTick', (data) => {
     if (timerInterval) syncTimer(data.timeRemaining);
+});
+
+// Most have guessed it: the rest get a last few seconds
+socket.on('hurryUp', (data) => {
+    if (!timerInterval) return;
+    syncTimer(data.timeRemaining);
+    addSystemChatMessage(`⏰ Nearly everyone has it! ${Math.ceil(data.timeRemaining)} seconds left`, 'system');
+    playSound('timerWarning');
+    const clock = timerDisplay.closest('.clock');
+    clock.classList.add('is-hurried');
+    setTimeout(() => clock.classList.remove('is-hurried'), 900);
 });
 
 // Fault tolerance: Handle timer resync response

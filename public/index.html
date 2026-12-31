@@ -116,6 +116,7 @@
             <div id="lobbySettings" class="lobby-settings panel hidden">
                 <h3>Game settings <span id="settingsViewMode" class="view-mode-label"></span></h3>
                 <p id="gameLength" class="game-length" role="status"></p>
+                <button type="button" id="fewerRoundsBtn" class="btn btn-small fewer-rounds hidden"></button>
                 <div class="tabs" role="tablist" aria-label="Game settings">
                     <button type="button" role="tab" id="tabGame" class="tab" aria-controls="gamePane" aria-selected="true">Game</button>
                     <button type="button" role="tab" id="tabWords" class="tab" aria-controls="wordsPane" aria-selected="false" tabindex="-1" data-setting="words">Words</button>
@@ -442,8 +443,9 @@
                 <ul id="awardsList" class="awards-list"></ul>
             </div>
             <div class="round-end-actions">
-                <button id="backToLobbyBtn" class="btn btn-primary btn-big">Back to Lobby</button>
-                <p class="wait-note">Waiting for the host to head back to the lobby</p>
+                <button id="playAgainBtn" class="btn btn-primary btn-big">Play again</button>
+                <button id="backToLobbyBtn" class="btn btn-big">Back to Lobby</button>
+                <p class="wait-note">Waiting for the host to start another game</p>
                 <button id="leaveGameEndBtn" class="btn btn-quiet" type="button">Leave</button>
             </div>
         </div>
@@ -470,14 +472,14 @@
         <h2 id="helpTitle" tabindex="-1" autofocus>How to play</h2>
         <ul class="how-to">
             <li>Everyone draws once per round.</li>
-            <li>Guess the word from the drawing. Faster guesses score more.</li>
+            <li>Guess the word from the drawing. Faster guesses score more. Once most have it, the clock jumps to 20 seconds.</li>
             <li>Drawing? You score for every player who gets it.</li>
         </ul>
         <h3>Game modes</h3>
         <dl class="how-modes">
             <div><dt>Classic</dt><dd>One draws, everyone else guesses.</dd></div>
             <div><dt>Tag Team</dt><dd>Two share a drawing and swap the pen every 10 seconds. Undo and clear only touch what you just drew.</dd></div>
-            <div><dt>Bluff</dt><dd>The artist draws a strange title. The others make up fakes, then vote for the real one: 100 for finding it, 50 for each player you fool. The artist gets 50 per finder, but nothing if everybody or nobody finds it.</dd></div>
+            <div><dt>Bluff</dt><dd>The artist draws a strange title. The others make up fakes, then vote for the real one: 100 for finding it, 75 for each player you fool. Write the real title by accident and you get the 100 at once. The artist gets 50 per finder, but nothing if everybody or nobody finds it.</dd></div>
         </dl>
         <h3>Twists</h3>
         <dl class="how-modes">

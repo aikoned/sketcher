@@ -8,6 +8,7 @@
  *   Gallery.setWaiting(count)     how many still have to vote
  *   Gallery.showAwards(data)      voting is over, or the host hid an award
  *   Gallery.hideFake(id)          the host took a made-up title away (Bluff)
+ *   Gallery.isVoting()            whether there is a vote going on
  *   Gallery.close()
  *
  * The list arrives first; a drawing is only fetched once it is on screen. Paints with
@@ -420,5 +421,5 @@ const Gallery = (() => {
         showTab($('tabPodium'));
     }
 
-    return Object.freeze({ show, addDrawing, setVote, setWaiting, showAwards, hideFake, close, openedDrawing, unpack });
+    return Object.freeze({ show, addDrawing, setVote, setWaiting, showAwards, hideFake, close, openedDrawing, unpack, isVoting: () => phase === 'voting' && canVote() });
 })();
