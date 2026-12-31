@@ -645,10 +645,23 @@ function basicSettings() {
     };
 }
 
+// Our settings are ahead of the server's until it has answered the last change, and while a number
+// is being typed. Older answers must not undo that.
+let lastSettingsChange = 0;
+let answeredSettingsChange = 0;
+let isTypingSetting = false;
+socket.on('connect', () => { answeredSettingsChange = lastSettingsChange; }); // The answer may be lost
+
+for (const input of [roundsInput, drawTimeInput]) {
+    input.addEventListener('input', () => { isTypingSetting = true; });
+    input.addEventListener('blur', () => { isTypingSetting = false; });
+}
+
 // Emit settings updates when host changes them
 function emitSettingsUpdate() {
     if (!isHost) return;
-    socket.emit('updateGameSettings', basicSettings());
+    isTypingSetting = false;
+    socket.emit('updateGameSettings', { ...basicSettings(), change: ++lastSettingsChange });
     updateGameLength();
 }
 
@@ -3843,6 +3856,8 @@ socket.on('wordPacksUpdated', (data) => {
 
 socket.on('settingsChanged', (data) => {
     if (isHost) {
+        if (data.change !== undefined) answeredSettingsChange = data.change;
+        if (isTypingSetting || answeredSettingsChange !== lastSettingsChange) return;
         // Word packs and custom words on the host's screen are ahead of the server; the numbers
         // may have been clamped
         const { mode, rounds, drawTime, maxHints, throwStuff, mashups, chaos, sabotage } = data.settings;

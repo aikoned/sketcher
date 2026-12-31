@@ -17,6 +17,15 @@ describe('lobby', () => {
         assert.equal(settings.drawTime, 44);
     });
 
+    test('a settings change is answered with its number, if it has a sensible one', async () => {
+        const lobby = await game.createLobby(2);
+        await lobby.host.send('updateGameSettings', { rounds: 3, change: 12 });
+        assert.equal(lobby.host.last('settingsChanged').change, 12);
+        await lobby.host.send('updateGameSettings', { rounds: 4, change: { a: 1 } });
+        assert.equal(lobby.host.last('settingsChanged').settings.rounds, 4);
+        assert.equal(lobby.host.last('settingsChanged').change, undefined);
+    });
+
     test('default settings, and at most 10 rounds', async () => {
         const lobby = await game.createLobby(2);
         const { settings } = lobby.players[1].last('lobbyJoined');

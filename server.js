@@ -2509,7 +2509,9 @@ io.on('connection', (socket) => {
         if (!lobby || lobby.gameActive) return; // Fixed once the game is running
         
         applyGameSettings(lobby, data);
-        io.to(lobby.id).emit('settingsChanged', { settings: lobbySettings(lobby) });
+        // change: the host's number for this update, so that they can tell an outdated answer
+        const change = Number.isSafeInteger(data.change) ? data.change : undefined;
+        io.to(lobby.id).emit('settingsChanged', { settings: lobbySettings(lobby), change });
     });
     
     // Update word pack settings
