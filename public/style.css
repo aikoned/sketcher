@@ -1,6 +1,6 @@
 /* ==========================================================================
    Sketcher
-   The game is played on an artist's cutting mat: a green gridded desk with
+   The game is played on an artist's cutting mat: a green desk with
    paper sheets, stickers and marker-coloured buttons lying on it. Everything
    has an ink outline and a hard offset shadow.
 
@@ -49,7 +49,6 @@
 
     /* surfaces */
     --mat: #1fae8f;
-    --mat-line: rgb(255 255 255 / .13);
     --on-mat: #1b1b3a;
     --paper: #ffffff;
     --paper-2: #e6f3f8;
@@ -73,7 +72,6 @@
 
 body.dark-mode {
     --mat: #123f41;
-    --mat-line: rgb(255 255 255 / .06);
     --on-mat: #eef6ff;
     --paper: #2b3358;
     --paper-2: #1e2443;
@@ -102,19 +100,13 @@ body {
     -webkit-tap-highlight-color: transparent;
 }
 
-/* The mat itself: fine grid, heavier grid, printed doodles */
+/* The mat itself, with printed doodles */
 #app::before {
     content: "";
     position: fixed;
     inset: 0;
     z-index: -2;
-    background:
-        url("doodles.svg") 0 0 / 480px,
-        linear-gradient(var(--mat-line) 2px, transparent 2px) 0 0 / 120px 120px,
-        linear-gradient(90deg, var(--mat-line) 2px, transparent 2px) 0 0 / 120px 120px,
-        linear-gradient(var(--mat-line) 1px, transparent 1px) 0 0 / 24px 24px,
-        linear-gradient(90deg, var(--mat-line) 1px, transparent 1px) 0 0 / 24px 24px,
-        var(--mat);
+    background: url("doodles.svg") 0 0 / 480px, var(--mat);
 }
 
 /* Doodling on the desk must not select the text it passes. Safari needs the prefix, and fields left out. */
@@ -341,14 +333,14 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2, .9); }
     text-shadow: .045em .06em 0 var(--ink);
     transform: rotate(var(--r)) translateY(var(--y));
 }
-.logo span:nth-child(1) { --c: var(--yellow); --r: -7deg; --y: 0; }
-.logo span:nth-child(2) { --c: #fff; --r: 4deg; --y: -5%; }
-.logo span:nth-child(3) { --c: var(--tomato); --r: -3deg; --y: 4%; }
-.logo span:nth-child(4) { --c: var(--sky); --r: 7deg; --y: -3%; }
-.logo span:nth-child(5) { --c: #fff; --r: -5deg; --y: 3%; }
-.logo span:nth-child(6) { --c: var(--yellow); --r: 3deg; --y: -4%; }
-.logo span:nth-child(7) { --c: var(--pink); --r: -6deg; --y: 4%; }
-.logo span:nth-child(8) { --c: var(--lime); --r: 8deg; --y: -2%; }
+.logo span:nth-child(1) { --i: 0; --c: var(--yellow); --r: -7deg; --y: 0; }
+.logo span:nth-child(2) { --i: 1; --c: #fff; --r: 4deg; --y: -5%; }
+.logo span:nth-child(3) { --i: 2; --c: var(--tomato); --r: -3deg; --y: 4%; }
+.logo span:nth-child(4) { --i: 3; --c: var(--sky); --r: 7deg; --y: -3%; }
+.logo span:nth-child(5) { --i: 4; --c: #fff; --r: -5deg; --y: 3%; }
+.logo span:nth-child(6) { --i: 5; --c: var(--yellow); --r: 3deg; --y: -4%; }
+.logo span:nth-child(7) { --i: 6; --c: var(--pink); --r: -6deg; --y: 4%; }
+.logo span:nth-child(8) { --i: 7; --c: var(--lime); --r: 8deg; --y: -2%; }
 
 .tagline { margin-top: 10px; font-size: 1.3rem; font-weight: 700; color: var(--on-mat); }
 
@@ -542,22 +534,45 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
 .step-btn:active { background: var(--yellow); }
 .stepper:has(input:disabled) .step-btn { display: none; }
 .stepper input:disabled { border-inline-width: var(--stroke); border-radius: 12px; }
-/* Drawn by us: Safari's own dropdown ignores the height and the corners. The arrow is two
+/* A dropdown of our own: browsers don't let the list of a <select> be styled. The arrow is two
    gradients, so that it follows the theme. */
-#maxHintsInput {
-    padding-right: 38px;
-    line-height: 1.35;
+.dropdown { position: relative; }
+.dropdown-btn {
+    display: block;
+    width: 100%;
+    min-height: 46px;
+    padding: 10px 38px 8px 12px;
     font-size: 1.15rem;
     font-weight: 800;
-    -webkit-appearance: none;
-    appearance: none;
-    background-image: linear-gradient(45deg, transparent 50%, var(--text) 50%), linear-gradient(-45deg, transparent 50%, var(--text) 50%);
-    background-position: right 21px center, right 14px center;
-    background-size: 7.5px 7.5px;
-    background-repeat: no-repeat;
-    cursor: pointer;
+    line-height: 1.35;
+    text-align: left;
+    color: var(--text);
+    background: linear-gradient(45deg, transparent 50%, var(--text) 50%) right 21px center / 7.5px 7.5px no-repeat,
+        linear-gradient(-45deg, transparent 50%, var(--text) 50%) right 14px center / 7.5px 7.5px no-repeat, var(--paper);
+    border: var(--stroke) solid var(--line);
+    border-radius: 12px 10px 13px 10px;
 }
-#maxHintsInput:disabled { padding-inline: 10px; text-align: center; text-align-last: center; background-image: none; opacity: 1; cursor: default; }
+.dropdown-btn:disabled { padding-inline: 10px; text-align: center; background: var(--paper-2); cursor: default; }
+.dropdown-list {
+    position: absolute;
+    inset: calc(100% + 6px) 0 auto;
+    z-index: 4;
+    display: grid;
+    gap: 3px;
+    padding: 6px;
+    background: var(--paper);
+    border: var(--stroke) solid var(--line);
+    border-radius: 14px 12px 15px 11px;
+    box-shadow: 0 var(--drop) 0 var(--line);
+    transform-origin: top;
+    animation: dropdown-open .28s var(--settle);
+    scroll-margin-block: 90px; /* Clear of the bar at the bottom of a phone */
+}
+.dropdown-list [role="option"] { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: 6px 10px 3px; font-size: 1.05rem; font-weight: 700; border-radius: 9px 8px 10px 8px; cursor: pointer; }
+.dropdown-list .is-current { background: var(--paper-2); box-shadow: inset 0 0 0 2.5px var(--line); }
+.dropdown-list [aria-selected="true"] { color: var(--ink); background: var(--yellow); }
+.dropdown-list [aria-selected="true"]::after { content: "✓" / ""; font-weight: 900; }
+@media (pointer: coarse) { .dropdown-list [role="option"] { min-height: 44px; } }
 
 /* Tabs: used by the game settings and at the end of a game */
 .tabs { display: flex; gap: 8px; }
@@ -1624,7 +1639,14 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 @keyframes pop-in { from { opacity: 0; transform: scale(.7); } 60% { opacity: 1; } }
 @keyframes hurry { 20% { transform: scale(1.35) rotate(-12deg); } 45% { transform: scale(.88) rotate(9deg); } 70% { transform: scale(1.12) rotate(-5deg); } }
 @keyframes drop-letter { from { opacity: 0; transform: translateY(-90px) rotate(calc(var(--r) * 5)); } 40% { opacity: 1; } }
+@keyframes float-letter {
+    0%, 100% { translate: 0 0; rotate: 0deg; scale: 1; }
+    8% { translate: 0 .012em; scale: 1.025 .965; }
+    50% { translate: 0 -.085em; rotate: 1.5deg; scale: .99 1.015; }
+    92% { translate: 0 0; scale: 1; }
+}
 @keyframes deal { from { opacity: 0; transform: translateY(70vh) rotate(24deg); } 30% { opacity: 1; } }
+@keyframes dropdown-open { from { opacity: 0; transform: translateY(-8px) scaleY(.7); } }
 @keyframes wobble {
     0%, 100% { transform: none; }
     10%, 34%, 58%, 82% { transform: rotate(-3deg) translate(-1%, 1%) scale(1.09); }
@@ -1649,14 +1671,12 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 @keyframes scribble { 0%, 100% { transform: translate(-12px, 0) rotate(-6deg); } 50% { transform: translate(12px, 0) rotate(8deg); } }
 @keyframes hop { 0%, 100% { transform: none; } 40% { transform: translateY(-12px) scale(.96, 1.06); } 80% { transform: scale(1.06, .94); } }
 
-.logo span { animation: drop-letter .5s var(--settle) backwards; }
-.logo span:nth-child(2) { animation-delay: .04s; }
-.logo span:nth-child(3) { animation-delay: .08s; }
-.logo span:nth-child(4) { animation-delay: .12s; }
-.logo span:nth-child(5) { animation-delay: .16s; }
-.logo span:nth-child(6) { animation-delay: .2s; }
-.logo span:nth-child(7) { animation-delay: .24s; }
-.logo span:nth-child(8) { animation-delay: .28s; }
+/* The letters drop in, then float in a wave. Floating uses translate, rotate and scale, which add
+   to the transform that places each letter. */
+.logo span {
+    animation: drop-letter .5s var(--settle) backwards, float-letter 3.2s ease-in-out infinite;
+    animation-delay: calc(var(--i) * .04s), calc(.9s + var(--i) * .18s);
+}
 .join-ticket, .lobby-side, .lobby-settings, .shout, .reveal strong, .replay-container, #finalScores,
 .connection-content, .help-dialog[open], .form-error, .error-message, .new-messages-pill,
 .game-message, .toast, .canvas-note.show { animation: pop-in .35s var(--settle) backwards; }

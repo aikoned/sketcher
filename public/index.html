@@ -137,12 +137,15 @@
                         </div>
                         <div class="setting-group" data-setting="maxHints">
                             <label for="maxHintsInput">Hints per turn</label>
-                            <select id="maxHintsInput">
-                                <option value="0">None</option>
-                                <option value="1">1 hint</option>
-                                <option value="2">2 hints</option>
-                                <option value="3" selected>3 hints</option>
-                            </select>
+                            <div class="dropdown">
+                                <button type="button" id="maxHintsInput" class="dropdown-btn" value="3" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="maxHintsList">3 hints</button>
+                                <ul id="maxHintsList" class="dropdown-list hidden" role="listbox" aria-label="Hints per turn">
+                                    <li id="maxHints0" role="option" data-value="0">None</li>
+                                    <li id="maxHints1" role="option" data-value="1">1 hint</li>
+                                    <li id="maxHints2" role="option" data-value="2">2 hints</li>
+                                    <li id="maxHints3" role="option" data-value="3">3 hints</li>
+                                </ul>
+                            </div>
                         </div>
                     </div>
                     <div class="twists" role="group" aria-label="Twists">

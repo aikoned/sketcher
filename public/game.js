@@ -633,6 +633,77 @@ for (const tabs of document.querySelectorAll('[role="tablist"]')) {
     });
 }
 
+// The hints dropdown: a button that holds the value, and a list under it. The focus stays on the button.
+const maxHintsList = document.getElementById('maxHintsList');
+const maxHintsOptions = [...maxHintsList.children];
+let currentHintsOption = null; // The one the keyboard or mouse is at, while the list is open
+
+function showMaxHints(value) {
+    const chosen = maxHintsOptions.find(option => option.dataset.value === String(value));
+    maxHintsInput.value = value;
+    maxHintsInput.textContent = chosen ? chosen.textContent : `${value} hints`;
+    for (const option of maxHintsOptions) option.setAttribute('aria-selected', option === chosen);
+}
+
+function moveToHintsOption(option) {
+    currentHintsOption = option;
+    for (const other of maxHintsOptions) other.classList.toggle('is-current', other === option);
+    if (option) maxHintsInput.setAttribute('aria-activedescendant', option.id);
+    else maxHintsInput.removeAttribute('aria-activedescendant');
+}
+
+function toggleHintsList(open) {
+    maxHintsList.classList.toggle('hidden', !open);
+    maxHintsInput.setAttribute('aria-expanded', open);
+    moveToHintsOption(open ? maxHintsOptions.find(option => option.dataset.value === maxHintsInput.value) || maxHintsOptions[0] : null);
+    if (!open) return;
+    maxHintsInput.focus(); // Safari doesn't focus a button that is clicked
+    maxHintsList.scrollIntoView({ block: 'nearest' });
+}
+
+function chooseHintsOption(option) {
+    toggleHintsList(false);
+    if (option.dataset.value === maxHintsInput.value) return;
+    showMaxHints(option.dataset.value);
+    maxHintsInput.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+showMaxHints(maxHintsInput.value);
+maxHintsInput.addEventListener('click', (e) => {
+    const isKeyboard = e.detail === 0; // Space, when the list is open: Enter is handled below
+    if (currentHintsOption === null) toggleHintsList(true);
+    else if (isKeyboard) chooseHintsOption(currentHintsOption);
+    else toggleHintsList(false);
+});
+maxHintsInput.addEventListener('mousedown', e => e.preventDefault()); // Safari would take the focus away, which closes the list
+maxHintsInput.addEventListener('blur', () => toggleHintsList(false));
+maxHintsInput.addEventListener('keydown', (e) => {
+    if (currentHintsOption === null) {
+        // Enter and Space open it by clicking the button
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        e.preventDefault();
+        toggleHintsList(true);
+        return;
+    }
+    const at = maxHintsOptions.indexOf(currentHintsOption);
+    const last = maxHintsOptions.length - 1;
+    const target = { ArrowDown: Math.min(at + 1, last), ArrowUp: Math.max(at - 1, 0), Home: 0, End: last }[e.key];
+    if (target !== undefined) moveToHintsOption(maxHintsOptions[target]);
+    else if (e.key === 'Enter') chooseHintsOption(currentHintsOption);
+    else if (e.key === 'Escape') toggleHintsList(false);
+    else return;
+    e.preventDefault();
+});
+maxHintsList.addEventListener('mousedown', e => e.preventDefault()); // Keeps the focus on the button
+maxHintsList.addEventListener('pointermove', (e) => {
+    const option = e.target.closest('[role="option"]');
+    if (option && option !== currentHintsOption) moveToHintsOption(option);
+});
+maxHintsList.addEventListener('click', (e) => {
+    const option = e.target.closest('[role="option"]');
+    if (option) chooseHintsOption(option);
+});
+
 // Mash-ups and chaos rounds: a switch, and how often once it is on
 const howOften = input => howOftenInputs.filter(radio => radio.closest('.twist') === input.closest('.twist'));
 
@@ -1257,6 +1328,8 @@ function setSettingsEditable(editable) {
         }
     });
     
+    if (maxHintsInput.disabled) toggleHintsList(false);
+    
     // Update view mode label
     if (settingsViewMode) {
         settingsViewMode.textContent = editable ? '' : '(View Only)';
@@ -1272,7 +1345,7 @@ function applySettingsFromServer(settings) {
         drawTimeInput.value = settings.drawTime;
     }
     if (maxHintsInput && settings.maxHints !== undefined) {
-        maxHintsInput.value = settings.maxHints;
+        showMaxHints(settings.maxHints);
     }
     if (settings.throwStuff !== undefined) {
         throwStuffInput.checked = settings.throwStuff;
