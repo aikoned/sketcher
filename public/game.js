@@ -11,7 +11,11 @@ const sounds = {
     yourTurn: null,
     splat: null,
     penTick: null,
-    penAway: null
+    penAway: null,
+    joined: null,
+    left: null,
+    hint: null,
+    thump: null
 };
 
 // Initialize sound effects
@@ -29,6 +33,10 @@ function initSounds() {
     sounds.yourTurn = createChimeSound([659.25, 880, 1174.66], 0.25); // Rising: only for the sketcher
     sounds.splat = createToneSound(150, 0.12, 'triangle', 0.35);
     sounds.penTick = createToneSound(660, 0.07, 'triangle', 0.25);
+    sounds.joined = createChimeSound([587.33, 880], 0.1); // Two quick steps up, and down again
+    sounds.left = createChimeSound([587.33, 392], 0.1);
+    sounds.hint = createChimeSound([1318.51, 1567.98, 2093], 0.12); // A little sparkle
+    sounds.thump = createToneSound(95, 0.22, 'triangle', 0.6);
     sounds.penAway = createChimeSound([659.25, 493.88], 0.15); // Falling: the pen goes to our partner
 }
 
@@ -127,6 +135,7 @@ const drawTimeInput = document.getElementById('drawTimeInput');
 const maxHintsInput = document.getElementById('maxHintsInput');
 const throwStuffInput = document.getElementById('throwStuffInput');
 const mashupsInput = document.getElementById('mashupsInput');
+const chaosInput = document.getElementById('chaosInput');
 const sabotageInput = document.getElementById('sabotageInput');
 const modePicker = document.getElementById('modePicker');
 const settingsViewMode = document.getElementById('settingsViewMode');
@@ -267,6 +276,7 @@ let canDraw = false; // True only while drawing is under way and we have the pen
 let canPick = false; // While choosing: whether we pick the word, or watch our partner do it
 let pen = null; // In modes where artists swap the pen: see setPen()
 let role = null; // Impostor: what we are in this drawing: see setRole()
+let chaos = null; // This round's silly rule: see setChaos()
 let playerColors = {}; // Impostor: player id -> the colour they draw in
 let hasWiped = false; // The last thing we did was to clear our part, so undo brings it back
 let currentTool = 'pen'; // pen, eraser, fill, eyedropper, shape
@@ -324,7 +334,7 @@ const LAG_THRESHOLD_POOR = 300; // ms
 let currentSketcherName = ''; // Track current sketcher's name
 
 const DEFAULT_SETTINGS = {
-    mode: 'classic', rounds: 2, drawTime: 90, maxHints: 3, throwStuff: true, mashups: 'off', sabotage: false,
+    mode: 'classic', rounds: 2, drawTime: 90, maxHints: 3, throwStuff: true, mashups: 'off', chaos: 'off', sabotage: false,
     difficulties: ['easy', 'medium'], categories: ['general', 'actions', 'cursed'],
     customWords: '', useCustomWordsOnly: false
 };
@@ -630,6 +640,7 @@ function basicSettings() {
         maxHints: parseInt(maxHintsInput.value),
         throwStuff: throwStuffInput.value === 'on',
         mashups: mashupsInput.value,
+        chaos: chaosInput.value,
         sabotage: sabotageInput.value === 'on'
     };
 }
@@ -641,7 +652,7 @@ function emitSettingsUpdate() {
     updateGameLength();
 }
 
-for (const input of [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, sabotageInput]) {
+for (const input of [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, chaosInput, sabotageInput]) {
     input.addEventListener('change', () => {
         emitSettingsUpdate();
         updateCustomWordsWarning();
@@ -1191,7 +1202,7 @@ function updateCustomWordsWarning(savedWords) {
 // Settings visibility helpers
 function setSettingsEditable(editable) {
     // Fixed once the game is on, also while the lobby is only shown because a turn was skipped
-    const gameInputs = [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, sabotageInput,
+    const gameInputs = [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, chaosInput, sabotageInput,
         ...modePicker.querySelectorAll('input')];
     const inputs = [customWordsInput, useCustomWordsOnly];
     const buttons = [saveCustomWordsBtn, ...wordPackToggleBtns];
@@ -1231,6 +1242,7 @@ function applySettingsFromServer(settings) {
         throwStuffInput.value = settings.throwStuff ? 'on' : 'off';
     }
     if (settings.mashups !== undefined) mashupsInput.value = settings.mashups;
+    if (settings.chaos !== undefined) chaosInput.value = settings.chaos;
     if (settings.sabotage !== undefined) sabotageInput.value = settings.sabotage ? 'on' : 'off';
     if (settings.mode !== undefined) showMode(settings.mode);
     
@@ -1561,6 +1573,7 @@ colorPicker.addEventListener('input', () => {
 // Tool helper functions
 function setTool(tool) {
     if (role && ['eraser', 'fill', 'eyedropper'].includes(tool)) return; // Not on a shared sheet
+    if (chaos && tool === 'eyedropper' && (chaos.color || chaos.id === 'blindfold')) return;
     currentTool = tool;
     
     // Update button states
@@ -1724,7 +1737,9 @@ function effectiveBrushSize() {
     return currentTool === 'eraser' ? Math.min(size * 2, 50) : size;
 }
 
-const inkColor = () => (role ? role.color : colorPicker.value);
+const inkColor = () => (role && role.color) || (chaos && chaos.color) || colorPicker.value;
+
+const isInkFixed = () => inkColor() !== colorPicker.value;
 
 // A ring around the mouse showing what the brush will cover
 let brushPointer = null; // Position on the wrapper in CSS pixels while a mouse or pen is over the canvas
@@ -2176,15 +2191,14 @@ function updateThrowTray() {
     }
 }
 
+// Between what we see and where that is on the drawing, which may be on its head. Works both ways.
+const onSheet = ({ x, y }) => (canvasWrapper.classList.contains('is-upside-down') ? { x: CANVAS_WIDTH - x, y: CANVAS_HEIGHT - y } : { x, y });
+
 function throwAt({ x, y }) {
     if (!canThrow() || Date.now() - lastThrowTime < THROW_COOLDOWN_MS) return;
     lastThrowTime = Date.now();
     // Shown when the server sends it back
-    socket.emit('throwItem', {
-        item: heldItem,
-        x: Math.min(Math.max(x, 0), CANVAS_WIDTH),
-        y: Math.min(Math.max(y, 0), CANVAS_HEIGHT)
-    });
+    socket.emit('throwItem', { item: heldItem, ...onSheet({ x: Math.min(Math.max(x, 0), CANVAS_WIDTH), y: Math.min(Math.max(y, 0), CANVAS_HEIGHT) }) });
 }
 
 drawingCanvas.addEventListener('pointerdown', (e) => {
@@ -2202,7 +2216,8 @@ drawingCanvas.addEventListener('keydown', (e) => {
 socket.on('itemThrown', (data) => {
     if (data.throwsLeft !== undefined) setThrowsLeft(data.throwsLeft);
     if (mutedPlayers.has(data.playerId)) return;
-    ThrowLayer.show(data.item, data.x, data.y);
+    const { x, y } = onSheet(data);
+    ThrowLayer.show(data.item, x, y);
     playSound('splat');
     
     // Says who it was, and gives a quiet player a line with a mute button
@@ -2242,10 +2257,10 @@ function startDrawing(e) {
     }
     
     if (currentTool === 'fill') {
-        const fillData = { type: 'fill', strokeId: nextStrokeId++, x: pixelX, y: pixelY, color: colorPicker.value };
+        const fillData = { type: 'fill', strokeId: nextStrokeId++, x: pixelX, y: pixelY, color: inkColor() };
         addOwnActions([fillData]);
         socket.emit('draw', fillData);
-        addRecentColor(fillData.color);
+        if (!isInkFixed()) addRecentColor(fillData.color);
         return;
     }
     
@@ -2267,7 +2282,7 @@ function startDrawing(e) {
     
     if (currentTool !== 'shape') {
         addStrokeSegment(x, y);
-        if (!isErasing && !role) addRecentColor(activeStroke.color);
+        if (!isErasing && !isInkFixed()) addRecentColor(activeStroke.color);
     }
 }
 
@@ -2673,6 +2688,7 @@ function resetRoundState() {
     canDraw = false;
     canPick = false;
     topicChoices.classList.remove('is-view-only');
+    setChaos(null);
     setRole(null);
     playerColors = {};
     document.getElementById('roleNote').classList.add('hidden');
@@ -3065,10 +3081,12 @@ socket.on('playerJoined', (data) => {
         showProgress(data.progress);
         addGameMessage(data.playerId === myPlayerId ? (hasImpostor() ? "You're in from the next drawing!" : "You're in! You get a turn to draw as well") : `${data.playerName} joined the game`, 'info');
     }
+    if (data.playerId !== myPlayerId) playSound('joined');
     setPlayers(data.players);
 });
 
 socket.on('playerLeft', (data) => {
+    playSound('left');
     showProgress(data.progress);
     setPlayers(data.players);
 });
@@ -3127,6 +3145,7 @@ socket.on('roundStarted', (data) => {
     showWordPackInfo(data.difficulties, data.categories);
     showProgress(data);
     
+    setChaos(data.chaos);
     // Fresh tools, canvas and chat for the new round
     setTool('pen');
     setDrawing([]);
@@ -3136,6 +3155,7 @@ socket.on('roundStarted', (data) => {
     if (data.turn === 1) {
         addGameMessage(data.currentRound === data.totalRounds && data.totalRounds > 1 ? (hasImpostor() ? 'Last drawing!' : 'Final round!') : `${hasImpostor() ? 'Drawing' : 'Round'} ${data.currentRound} begins!`, 'info');
     }
+    if (chaos && !isSketcher) addSystemChatMessage(`🌀 Chaos round: ${CHAOS_RULES[chaos.id].name}! ${CHAOS_RULES[chaos.id].guesser}`);
     if (isSketcher) {
         playSound('yourTurn');
         flashTitle();
@@ -3198,6 +3218,35 @@ function showTopicChoices({ topics, mashups, canPick: isPicker, partnerName }) {
         }
         topicChoices.appendChild(div);
     });
+}
+
+// Chaos rounds: { id, color }, or null in an ordinary round. Artists and guessers are affected
+// differently, so call this once it is known who draws.
+const CHAOS_RULES = {
+    upsidedown: { name: 'Upside Down', artist: 'The others see your drawing on its head!', guesser: 'You see the drawing on its head!' },
+    blindfold: { name: 'Blindfold', artist: "You can't see your own lines!", guesser: "The artist can't see a thing!" },
+    onecolor: { name: 'One Colour', artist: 'This is the only colour you get: ', guesser: 'The artist only gets one colour!' }
+};
+
+function setChaos(rule) {
+    chaos = rule;
+    const badge = document.getElementById('chaosBadge');
+    badge.classList.toggle('hidden', !chaos);
+    badge.textContent = chaos ? CHAOS_RULES[chaos.id].name : '';
+    canvasWrapper.classList.toggle('is-upside-down', !isSketcher && chaos !== null && chaos.id === 'upsidedown');
+    canvasWrapper.classList.toggle('is-blindfolded', isSketcher && chaos !== null && chaos.id === 'blindfold');
+    drawingTools.classList.toggle('has-one-color', chaos !== null && chaos.color !== null);
+    if (!chaos || !isSketcher) return;
+    // On the screen with the word cards
+    const note = document.getElementById('roleNote');
+    note.textContent = `Chaos round: ${CHAOS_RULES[chaos.id].name}! ${CHAOS_RULES[chaos.id].artist}`;
+    if (chaos.color) {
+        const dot = document.createElement('i');
+        dot.className = 'player-ink';
+        dot.style.backgroundColor = chaos.color;
+        note.append(dot);
+    }
+    note.classList.remove('hidden');
 }
 
 // Impostor. One of us doesn't know the word: see "The impostor" in server.js, and impostor.js for what
@@ -3518,6 +3567,7 @@ function showScoreRows(list, players, allPlayers) {
         const li = document.createElement('li');
         setAvatar(li, player);
         li.textContent = `${scoreRank(allPlayers, player) + 1}. ${player.name}: ${player.score} pts`;
+        if (player.gained > 0) li.dataset.gained = player.gained; // For ui-fx.js
         return li;
     }));
 }
@@ -3565,7 +3615,19 @@ function showGameEndScreen(scores, topic) {
     document.getElementById('gameEndLabel').textContent = makesTitles() ? 'The last title was' : 'The final word was';
     
     showScreen(gameEndScreen);
+    // They land one after the other: see .podium-place in style.css
+    clearTimeout(podiumTimeout);
+    const steps = Math.min(3, scores.length);
+    const land = (step) => {
+        if (gameEndScreen.classList.contains('hidden')) return;
+        playSound(step === steps - 1 ? 'roundStart' : 'thump');
+        if (step + 1 < steps) podiumTimeout = setTimeout(land, PODIUM_STEP_MS, step + 1);
+    };
+    podiumTimeout = setTimeout(land, 350, 0);
 }
+
+const PODIUM_STEP_MS = 450;
+let podiumTimeout = null;
 
 socket.on('error', (data) => {
     if (!welcomeScreen.classList.contains('hidden')) {
@@ -3623,6 +3685,7 @@ function applyRoundState(data) {
     showProgress(data);
     
     setRole(data.role || null);
+    setChaos(data.chaos || null);
     
     if (data.gameState === 'choosing') {
         if (role) showRoleCard();
@@ -3732,6 +3795,7 @@ socket.on('hintUpdate', (data) => {
     // Players who know the word keep seeing it
     if (!isSketcher && !hasGuessedCorrectly) {
         showWordHint(data.wordHint);
+        playSound('hint');
     }
     addGameMessage('💡 A letter has been revealed!', 'info');
 });
@@ -3781,8 +3845,8 @@ socket.on('settingsChanged', (data) => {
     if (isHost) {
         // Word packs and custom words on the host's screen are ahead of the server; the numbers
         // may have been clamped
-        const { mode, rounds, drawTime, maxHints, throwStuff, mashups, sabotage } = data.settings;
-        applySettingsFromServer({ mode, rounds, drawTime, maxHints, throwStuff, mashups, sabotage });
+        const { mode, rounds, drawTime, maxHints, throwStuff, mashups, chaos, sabotage } = data.settings;
+        applySettingsFromServer({ mode, rounds, drawTime, maxHints, throwStuff, mashups, chaos, sabotage });
     } else {
         applySettingsFromServer(data.settings);
     }

@@ -58,7 +58,15 @@ const SABOTAGE_FREE_SECONDS = 10; // The end of a turn is left in peace
 // The palette in public/index.html without white, which would look like a broken pen
 const SWAP_COLORS = ['#000000', '#FF0000', '#FF6B00', '#FFFF00', '#00FF00', '#00FFFF', '#0000FF', '#9B59B6', '#FF69B4', '#8B4513', '#808080'];
 
+// Chaos rounds: one silly rule for a whole round, so that it is the same for everyone
+const CHAOS_SETTINGS = ['off', 'sometimes', 'always']; // Sometimes = every other round, and once in a game of one round
+const CHAOS_RULES = ['upsidedown', 'blindfold', 'onecolor'];
+const CHAOS_COLORS = ['#E6194B', '#1F77FF', '#1E9E3E', '#9B30D9', '#F032A6', '#8B4513', '#FF8C00', '#00A6A6'];
+const BLINDFOLD_SECONDS = 45; // At most: longer is no fun
+const MAX_CROWD_THROWS = 3; // Of one thing by one player that count towards an award, per drawing
+const MIN_CROWD_THROWS = 2; // To win it
 const MASHUP_SETTINGS = ['off', 'sometimes', 'always']; // Sometimes = one of the three choices
+const ARTIST_POINTS = 100; // If everyone gets it: otherwise the share of players who did
 const MASHUP_POINTS = 1.5;
 const MIN_MASHUP_WORDS = 3; // Single custom words needed when only those are used
 
@@ -140,7 +148,7 @@ const GAME_MODES = {
         minPlayers: 2,
         minToContinue: 2,
         artists: 1,
-        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'packs', 'words']
+        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'chaos', 'sabotage', 'packs', 'words']
     },
     tagteam: {
         name: 'Tag Team',
@@ -148,7 +156,7 @@ const GAME_MODES = {
         minPlayers: 4,
         minToContinue: 3,
         artists: 2,
-        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'packs', 'words']
+        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'chaos', 'sabotage', 'packs', 'words']
     },
     bluff: {
         name: 'Bluff',
@@ -273,6 +281,7 @@ function createLobby(lobbyId, hostId) {
         artists: [],
         picker: null, // The artist who picks the word
         tookPart: new Set(), // Artists who were there for some of the drawing
+        audience: new Set(), // Guessers who were there when it began
         pen: null, // While drawing: { holder, from, stint, swapsAt, isChanging }. See givePen()
         penTimer: null,
         penQueue: null, // Impostor: who has the pen after this, in order
@@ -329,7 +338,12 @@ function createLobby(lobbyId, hostId) {
         revealedIndices: [], // Indices of revealed letters
         maxHints: 3, // Maximum hints per round (0 = no hints)
         throwStuff: true, // Whether guessers may throw things at the drawing
+        lastChaosRule: null,
         mashupSetting: 'off',
+        chaosSetting: 'off',
+        chaos: null, // This round's silly rule: { id, round, color }
+        chaosTurn: 0, // For 'sometimes': whether it is the odd or the even rounds
+        crowd: { tomato: new Map(), rose: new Map() }, // This turn: player -> how often they threw it
         sabotage: false, // Whether a correct guess earns a sabotage card
         customWords: [], // Custom words added by host
         customWordsBy: null, // The player who added them
@@ -421,6 +435,7 @@ function addPlayer(lobby, socket, name, { avatar: requestedAvatar, clientId }) {
         score: 0,
         hasGuessed: false,
         hasDrawn: false, // This round. The player object survives a rejoin, so this does too
+        scoreBefore: 0, // The score at the start of the turn
         skippedTurns: 0, // Turns this round abandoned before drawing
         turnOrder: 1 + Math.max(-1, ...Array.from(lobby.players.values(), p => p.turnOrder)), // Place in this round's shuffled order: a latecomer is last
         ...freshPairingStats(),
@@ -455,6 +470,7 @@ function lobbySettings(lobby) {
         maxHints: lobby.maxHints,
         throwStuff: lobby.throwStuff,
         mashups: lobby.mashupSetting,
+        chaos: lobby.chaosSetting,
         sabotage: lobby.sabotage,
         difficulties: lobby.selectedDifficulties,
         categories: lobby.selectedCategories,
@@ -481,6 +497,9 @@ function applyGameSettings(lobby, data) {
     }
     if (MASHUP_SETTINGS.includes(data.mashups)) {
         lobby.mashupSetting = data.mashups;
+    }
+    if (CHAOS_SETTINGS.includes(data.chaos)) {
+        lobby.chaosSetting = data.chaos;
     }
     if (typeof data.sabotage === 'boolean') {
         lobby.sabotage = data.sabotage;
@@ -748,8 +767,26 @@ function noteTeam(lobby) {
     b.partners.set(a, timesPaired(b, a) + 1);
 }
 
+// The rule stays for the round. A turn that is repeated because it was skipped keeps it too.
+function chooseChaos(lobby) {
+    const { currentRound: round, chaos: last } = lobby;
+    if (last && last.round === round) return;
+    const setting = applies(lobby, 'chaos') ? lobby.chaosSetting : 'off';
+    if (round === 1) lobby.chaosTurn = Math.floor(Math.random() * 2);
+    const isDue = setting === 'always' || (setting === 'sometimes' && (lobby.totalRounds === 1 || round % 2 === lobby.chaosTurn));
+    const id = isDue ? randomItem(CHAOS_RULES.filter(rule => rule !== lobby.lastChaosRule)) : null;
+    if (id) lobby.lastChaosRule = id;
+    lobby.chaos = { id, round, color: id === 'onecolor' ? randomItem(CHAOS_COLORS) : null };
+}
+
+const hasRule = (lobby, id) => lobby.chaos !== null && lobby.chaos.id === id;
+const publicChaos = ({ chaos }) => (chaos && chaos.id ? { id: chaos.id, color: chaos.color } : null);
+const turnSeconds = lobby => (hasRule(lobby, 'blindfold') ? Math.min(BLINDFOLD_SECONDS, lobby.drawTime) : lobby.drawTime);
+
 function startTurn(lobby) {
     clearTurnTimers(lobby);
+    chooseChaos(lobby);
+    for (const throwers of Object.values(lobby.crowd)) throwers.clear();
     
     lobby.impostorRound = isImpostorMode(lobby) ? newImpostorRound(lobby) : null;
     lobby.penQueue = null;
@@ -763,6 +800,8 @@ function startTurn(lobby) {
     lobby.artists = artists;
     lobby.picker = lobby.impostorRound ? artists[0] : artists.reduce((a, b) => (b.timesPicked < a.timesPicked ? b : a));
     lobby.tookPart.clear();
+    lobby.audience.clear();
+    for (const player of lobby.players.values()) player.scoreBefore = player.score;
     lobby.pen = null;
     lobby.currentTopic = null;
     // Nobody picks when one of the artists must not know. The others may chat from now on
@@ -800,6 +839,7 @@ function startTurn(lobby) {
         gameState: lobby.gameState,
         ...roundProgress(lobby),
         choiceTime,
+        chaos: publicChaos(lobby),
         players: publicPlayers(lobby),
         difficulties: lobby.selectedDifficulties,
         categories: lobby.selectedCategories
@@ -839,12 +879,13 @@ function beginDrawing(lobby, topic, autoPicked = false) {
             postponeTurn(lobby, player);
         }
     }
+    for (const player of connectedPlayers(lobby)) if (!isArtist(lobby, player)) lobby.audience.add(player);
     lobby.currentTopic = topic;
     lobby.answer = answerFor(topic, lobby.mashups.get(topic));
     if (modeOf(lobby).titles) lobby.titleRound = newTitleRound();
     lobby.gameState = 'drawing';
     lobby.turnStartTime = Date.now();
-    lobby.turnEndsAt = lobby.turnStartTime + lobby.drawTime * 1000;
+    lobby.turnEndsAt = lobby.turnStartTime + turnSeconds(lobby) * 1000;
     lobby.currentHint = hasGuessers(lobby) ? generateHint(topic, []) : ''; // Even its length is a secret there
     if (lobby.impostorRound) {
         beginGroupDrawing(lobby);
@@ -859,7 +900,7 @@ function beginDrawing(lobby, topic, autoPicked = false) {
         pen: penStatus(lobby),
         wordHint: lobby.currentHint,
         isMashup: isMashupTurn(lobby),
-        drawTime: lobby.drawTime
+        drawTime: turnSeconds(lobby)
     };
     io.to(lobby.id).except(artistIds).emit('topicSelected', {
         ...payload,
@@ -869,7 +910,7 @@ function beginDrawing(lobby, topic, autoPicked = false) {
     io.to(artistIds).emit('topicSelected', { ...payload, topic, autoPicked });
     
     startHintTimer(lobby);
-    lobby.turnTimer = setTimeout(() => finishDrawing(lobby), lobby.drawTime * 1000);
+    lobby.turnTimer = setTimeout(() => finishDrawing(lobby), turnSeconds(lobby) * 1000);
 }
 
 // Time is up, or there is nobody left to draw
@@ -935,7 +976,7 @@ function revealRandomLetter(lobby) {
 
 // Seconds left in the drawing phase (fractional)
 function drawTimeRemaining(lobby) {
-    if (lobby.gameState !== 'drawing') return lobby.drawTime;
+    if (lobby.gameState !== 'drawing') return turnSeconds(lobby);
     if (lobby.penQueue) return Math.max(0, (lobby.pen.swapsAt - Date.now()) / 1000); // Of this player's go
     return Math.max(0, (lobby.turnEndsAt - Date.now()) / 1000);
 }
@@ -943,7 +984,7 @@ function drawTimeRemaining(lobby) {
 // Start hint timer - reveals letters progressively during drawing time
 // Performance: Also sends authoritative timer ticks to clients
 function startHintTimer(lobby) {
-    const totalTime = lobby.drawTime;
+    const totalTime = turnSeconds(lobby);
     const maxHints = applies(lobby, 'maxHints') ? lobby.maxHints : 0;
     const hintTimes = []; // Elapsed seconds at which to reveal a letter, latest first
     if (maxHints >= 1) hintTimes.push(totalTime * 0.67);
@@ -980,15 +1021,24 @@ function calculatePoints(position, timeTaken) {
     return basePoints + timeBonus;
 }
 
+// Everyone's arm counts, but nobody's for more than a few throws
+const crowdThrows = (lobby, item) => [...lobby.crowd[item].values()].reduce((sum, count) => sum + Math.min(count, MAX_CROWD_THROWS), 0);
+
+// The same in a small group as in a big one. Players who came late or left without an answer don't
+// count against the artists.
+function artistPoints(lobby) {
+    const solved = lobby.guesses.length;
+    const missed = [...lobby.audience].filter(player => isPresent(lobby, player) && !player.hasGuessed).length;
+    return solved === 0 ? 0 : Math.round(ARTIST_POINTS * solved / (solved + missed) * pointsFactor(lobby));
+}
+
 function endTurn(lobby, forceEnd = false) {
     if (!isTurnActive(lobby)) return;
     clearTurnTimers(lobby);
     
-    // Award points to the artists based on how many people guessed
     const artists = creditedArtists(lobby);
-    for (const player of artists) {
-        player.score += Math.round(lobby.guesses.length * 25 * pointsFactor(lobby));
-    }
+    const forArtists = artistPoints(lobby);
+    for (const player of artists) player.score += forArtists;
     
     const reveal = lobby.gameState === 'reveal' ? lobby.titleRound.reveal : null;
     if (reveal) settleTitles(lobby, reveal);
@@ -1003,7 +1053,9 @@ function endTurn(lobby, forceEnd = false) {
             wrongGuesses: lobby.wrongGuessCount,
             ranOut: hasGuessers(lobby) && drawTimeRemaining(lobby) < 1,
             bestFake: reveal ? reveal.bestFake : null,
-            impostor: impostorOutcome(lobby)
+            impostor: impostorOutcome(lobby),
+            tomatoes: crowdThrows(lobby, 'tomato'),
+            roses: crowdThrows(lobby, 'rose')
         });
     }
     clearSabotage(lobby);
@@ -1026,7 +1078,7 @@ function publishTurnEnd(lobby, gameEnded) {
     lobby.gameActive = !gameEnded;
     lobby.lastTurnEnd.gameEnded = gameEnded;
     lobby.lastTurnEnd.scores = Array.from(lobby.players.values())
-        .map(p => ({ id: p.id, name: p.name, avatar: p.avatar, score: p.score }))
+        .map(p => ({ id: p.id, name: p.name, avatar: p.avatar, score: p.score, gained: p.score - p.scoreBefore }))
         .sort((a, b) => b.score - a.score);
     io.to(lobby.id).emit('roundEnded', lobby.lastTurnEnd);
     if (gameEnded) openGallery(lobby);
@@ -1397,6 +1449,13 @@ function asGroupAction(lobby, action) {
     return { ...action, color: groupColor(lobby, lobby.pen.holder), size: Math.min(action.size, GROUP_BRUSH), opacity: 1 };
 }
 
+// What an artist's action comes down to in this turn; null if it is not allowed
+function withinRules(lobby, action) {
+    if (lobby.penQueue) return asGroupAction(lobby, action);
+    const isErasing = !action.color || action.color.toUpperCase() === '#FFFFFF';
+    return hasRule(lobby, 'onecolor') && !isErasing ? { ...action, color: lobby.chaos.color } : action;
+}
+
 function startImpostorPhase(lobby, phase, seconds, next) {
     clearTurnTimers(lobby);
     lobby.gameState = phase;
@@ -1542,7 +1601,7 @@ const canSabotage = lobby => lobby.gameState === 'drawing' && lobby.sabotage && 
 // A turn is over once nobody is left to guess, so while it lasts every card has a victim
 function giveSabotageCard(lobby, player) {
     if (!canSabotage(lobby)) return;
-    player.sabotageCard = randomItem(SABOTAGE_CARDS);
+    player.sabotageCard = randomItem(hasRule(lobby, 'onecolor') ? SABOTAGE_CARDS.filter(card => card !== 'swap') : SABOTAGE_CARDS);
     sendSabotageCard(lobby, player);
 }
 
@@ -1693,9 +1752,13 @@ function chooseAwards(lobby) {
     const unsolved = drawings.filter(drawing => !drawing.solved && (drawing.ranOut || drawing.wrongGuesses > 0));
     const wrongGuesses = Array.from(lobby.wrongGuesses, ([player, best]) => ({ player, ...best }));
     const most = counts => topScorers(Array.from(counts, ([player, count]) => ({ player, count })), entry => entry.count);
+    const crowdFavorites = item => topScorers(drawings.filter(drawing => drawing[item] >= MIN_CROWD_THROWS), drawing => drawing[item])
+        .map(drawing => ({ ...ofDrawing(drawing), count: drawing[item] }));
     // Those that rely on guessing, on made-up titles or on an impostor have no winners in the other modes
     return [
         award('picasso', topScorers(drawings, d => counts[d.id] || 0).map(d => ({ ...ofDrawing(d), votes: counts[d.id] }))),
+        award('pelted', crowdFavorites('tomatoes')),
+        award('roses', crowdFavorites('roses')),
         award('speed', lobby.fastestGuesses),
         award('close', most(lobby.nearMisses)),
         award('nobody', topScorers(unsolved, d => d.wrongGuesses + 1).map(ofDrawing)),
@@ -2101,6 +2164,7 @@ io.on('connection', (socket) => {
             clearGallery(lobby);
             clearAbandonedSeats(lobby);
             lobby.currentRound = 0;
+            lobby.chaos = null;
             lobby.players.forEach(player => {
                 player.score = 0;
                 Object.assign(player, freshPairingStats());
@@ -2198,7 +2262,7 @@ io.on('connection', (socket) => {
             socket.broadcast.to(lobby.id).emit('drawingBatch', { strokes: redone });
         } else {
             const clean = sanitizeDrawAction(data);
-            const action = clean && lobby.penQueue ? asGroupAction(lobby, clean) : clean;
+            const action = clean && withinRules(lobby, clean);
             if (!action || drawingData.length >= MAX_DRAWING_ACTIONS) return;
             drawingData.push(action);
             undoneActions.length = 0;
@@ -2214,7 +2278,7 @@ io.on('connection', (socket) => {
         const strokes = data.strokes
             .map(sanitizeDrawAction)
             .filter(action => action && action.type === 'line')
-            .map(action => (lobby.penQueue ? asGroupAction(lobby, action) : action))
+            .map(action => withinRules(lobby, action))
             .slice(0, MAX_DRAWING_ACTIONS - lobby.drawingData.length);
         if (strokes.length === 0) return;
         
@@ -2270,6 +2334,7 @@ io.on('connection', (socket) => {
             throwsLeft: canThrowThings(lobby) && !isSketcher ? player.throwsLeft : null,
             sabotage: { card: player.sabotageCard, ...sabotageStatus(lobby) },
             titles: isTitlePhase(lobby) ? titlePhaseFor(lobby, player) : null,
+            chaos: publicChaos(lobby),
             role: roleFor(lobby, player),
             impostor: isImpostorPhase(lobby) ? impostorPhaseFor(lobby, player) : null,
             draft: lobby.gameState === 'drawing' && lobby.titleRound && !isSketcher ? draftFor(lobby, player) : null
@@ -2590,6 +2655,8 @@ io.on('connection', (socket) => {
         if (player.throwsLeft <= 0 || now - (player.lastThrowTime || 0) < THROW_COOLDOWN_MS) return;
         player.lastThrowTime = now;
         player.throwsLeft--;
+        const throwers = lobby.crowd[data.item];
+        if (throwers) throwers.set(player, (throwers.get(player) || 0) + 1);
         
         const payload = {
             playerId: socket.id,

@@ -790,6 +790,12 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 #topicInfo:empty { display: none; }
 .word-box { position: relative; }
 .word-box .mashup-badge { position: absolute; left: 10px; top: 7px; }
+/* Chaos rounds */
+.chaos-badge { position: absolute; left: 14px; top: -15px; z-index: 7; background: var(--pink); pointer-events: none; animation: pop-in .5s var(--spring) backwards; }
+.canvas-wrapper.is-upside-down #drawingCanvas { rotate: 180deg; }
+.canvas-wrapper.is-blindfolded :is(#drawingCanvas, #previewCanvas) { opacity: 0; }
+.canvas-wrapper.is-blindfolded { background: repeating-linear-gradient(-45deg, #2b2f4a 0 22px, #343a5c 22px 44px); }
+.drawing-tools.has-one-color :is(.color-presets, .ink-group, #eyedropperBtn) { display: none; }
 #topicInfo strong { font-weight: 400; }
 #currentSketcherInfo:has(+ #topicInfo:empty) { font: 400 1.5rem/1.1 var(--display); color: var(--text); }
 
@@ -1109,7 +1115,7 @@ button.title-pick:not([aria-disabled="true"]):active { transform: translateY(4px
 
 /* Tool tray */
 .drawing-tools.is-shared :is(.color-presets, .ink-group, #eraserBtn, #fillBtn, #eyedropperBtn, .slider-row:has(#brushOpacity)) { display: none; }
-.drawing-tools.is-shared .tool-buttons { display: flex; }
+.drawing-tools:is(.is-shared, .has-one-color) .tool-buttons { display: flex; }
 .drawing-tools { grid-area: tools; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 9px 12px; }
 .tool-group { flex: none; }
 .color-presets { display: grid; grid-template-columns: repeat(6, 30px); gap: 6px 4px; }
@@ -1298,6 +1304,8 @@ button.title-pick:not([aria-disabled="true"]):active { transform: translateY(4px
 .f-rank { flex: none; width: 1.6em; text-align: center; font: 400 1.3rem/1 var(--display); }
 .f-rank i, .f-name i { font-size: 0; }
 .f-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.f-gain { flex: none; padding: 2px 8px 0; font-size: .92rem; font-weight: 800; color: var(--ink); background: var(--lime); border: 2px solid var(--line); border-radius: 9px; transform: rotate(-2deg); }
+.flip-word, .flip-letter { display: inline-block; }
 .f-score { flex: none; font-variant-numeric: tabular-nums; }
 
 .round-end-actions { grid-area: actions; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 18px; text-align: center; }
@@ -1527,7 +1535,6 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 @keyframes hurry { 20% { transform: scale(1.35) rotate(-12deg); } 45% { transform: scale(.88) rotate(9deg); } 70% { transform: scale(1.12) rotate(-5deg); } }
 @keyframes drop-letter { from { opacity: 0; transform: translateY(-90px) rotate(calc(var(--r) * 5)); } 40% { opacity: 1; } }
 @keyframes deal { from { opacity: 0; transform: translateY(70vh) rotate(24deg); } 30% { opacity: 1; } }
-@keyframes rise { from { transform: translateY(110%); } }
 @keyframes wobble {
     0%, 100% { transform: none; }
     10%, 34%, 58%, 82% { transform: rotate(-3deg) translate(-1%, 1%) scale(1.09); }
@@ -1535,6 +1542,7 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 }
 @keyframes fog-in { from { opacity: .2; } }
 @keyframes pen-go { from { opacity: 0; transform: scale(.3) rotate(-14deg); } 45% { opacity: 1; transform: scale(1.25) rotate(4deg); } 70% { transform: scale(.94) rotate(-2deg); } }
+@keyframes podium-land { from { opacity: 0; transform: translateY(-115%); } 15% { opacity: 1; } 70% { transform: none; } 82% { transform: translateY(5px) scale(1.05, .94); } 100% { transform: none; } }
 @keyframes title-flip { from { transform: perspective(600px) rotateX(90deg) scale(.95); } }
 @keyframes title-truth { from { transform: perspective(600px) rotateX(90deg) scale(.6); } 45% { transform: scale(1.12) rotate(-2deg); } 70% { transform: scale(.97) rotate(1deg); } }
 @keyframes award-in { from { opacity: 0; transform: translateY(40px) rotate(-7deg) scale(.7); } 50% { opacity: 1; } }
@@ -1575,9 +1583,12 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 .clock.is-hurried { animation: hurry .7s var(--settle); }
 .spinner { animation: scribble .7s ease-in-out infinite; }
 .tab.needs-you[aria-selected="false"] { animation: nudge 2.4s infinite; }
-.podium-place { animation: rise .5s var(--settle) backwards; }
-.podium-place.second { animation-delay: .25s; }
-.podium-place.first { animation-delay: .5s; }
+/* Third, second, first, each with a thump: see showGameEndScreen() in game.js for the sounds */
+.podium-place { transform-origin: bottom; animation: podium-land .5s cubic-bezier(.5, 0, .9, .6) backwards; }
+.podium-place.second { animation-delay: .45s; }
+.podium-place.first { animation-delay: .9s; }
+.podium:not(:has(.third:not(:empty))) .second { animation-delay: 0s; }
+.podium:not(:has(.third:not(:empty))) .first { animation-delay: .45s; }
 
 @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }

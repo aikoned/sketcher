@@ -261,7 +261,13 @@
     let lastHint = '';
     watch(topicInfo, TEXT, () => {
         const hint = topicInfo.querySelector('.word-hint');
-        if (!hint) { lastHint = ''; return; }
+        if (!hint) {
+            // We got it: the blanks turn into the word
+            const solved = lastHint && topicInfo.querySelector('.word-revealed strong');
+            lastHint = '';
+            if (solved) flipIn(solved);
+            return;
+        }
         if (hint.querySelector('.letter-tile')) return;
         const chars = [...hint.textContent];
         const previous = [...lastHint];
@@ -467,6 +473,30 @@
     });
 
     /* Round end and podium ------------------------------------------------ */
+    // The word comes in letter by letter. It is plain text again afterwards.
+    function flipIn(node) {
+        const text = node.textContent;
+        if (calm.matches || !text || text.length > 60) return;
+        let count = 0;
+        node.replaceChildren(...text.split(/( )/).map((word) => {
+            if (word === ' ') return word;
+            const span = el('span', 'flip-word');
+            span.append(...[...word].map((letter) => {
+                const tile = el('span', 'flip-letter', letter);
+                animate(tile, [{ transform: 'translateY(-.7em) rotateX(90deg) scale(1.4)', opacity: 0 }, { transform: 'translateY(.08em) scale(1.1, .85)', opacity: 1, offset: .6 }, { transform: 'none' }],
+                    { duration: 420, delay: 120 + Math.min(count++, 24) * 45, easing: 'ease-out', fill: 'backwards' });
+                return tile;
+            }));
+            return span;
+        }));
+        const shown = node.firstChild;
+        setTimeout(() => { if (node.firstChild === shown) node.textContent = text; }, 700 + Math.min(count, 24) * 45);
+    }
+    let endShown = false;
+    watch($('roundEndScreen'), CLASS, (screen) => {
+        if (visible(screen) && !endShown) flipIn($('revealedTopic'));
+        endShown = visible(screen);
+    });
     for (const id of ['finalScoresList', 'gameEndRest']) watch($(id), CHILDREN, list => {
         [...list.children].forEach((li, i) => {
             if (li.querySelector('.fx-face')) return;
@@ -477,6 +507,11 @@
             rank.append(el('i', '', match[2]));
             name.append(el('i', '', match[4]));
             li.replaceChildren(rank, face(match[3], li.dataset.avatar), name, el('span', 'f-score', match[5]));
+            if (li.dataset.gained) {
+                const gain = el('span', 'f-gain', `+${li.dataset.gained}`);
+                name.after(gain);
+                animate(gain, [{ transform: 'scale(0) rotate(-25deg)' }, { transform: 'none' }], { duration: 450, delay: 550 + Math.min(i, 6) * 90, easing: SPRING, fill: 'backwards' });
+            }
             animate(li, [{ transform: 'translateX(40px)', opacity: 0 }, { transform: 'none', opacity: 1 }],
                 { duration: 350, delay: 150 + Math.min(i, 6) * 50, easing: SETTLE, fill: 'backwards' });
         });
@@ -490,7 +525,7 @@
     let podiumShown = false;
     watch($('gameEndScreen'), CLASS, screen => {
         if (visible(screen) && !podiumShown) {
-            setTimeout(() => { if (visible(screen)) burstAt($('podiumFirst'), 90, 19); }, 900);
+            setTimeout(() => { if (visible(screen)) burstAt($('podiumFirst'), 90, 19); }, 1400);
         }
         podiumShown = visible(screen);
     });

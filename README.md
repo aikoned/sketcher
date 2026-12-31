@@ -19,17 +19,18 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 - **Competitive Scoring**: 
   - Guessers earn points based on speed and order (100pts for first, decreasing by 20pts per position)
   - Bonus 20pts for guesses within 30 seconds
-  - Sketcher earns 25pts per correct guess
+  - The sketcher earns up to 100pts: the share of the players who get it. In Tag Team both partners do
 - **Drawing Tools**: Pen, eraser, fill, shapes, color picker, opacity, grid, undo and redo (including clear)
 - **Keyboard Shortcuts**: Press `?` in the game for the list
 - **Avatars**: Pick one of 12 faces or doodle your own; the host can swap a rude doodle for an ordinary face
 - **Throw Stuff**: Guessers can throw tomatoes, roses and confetti at the drawing, 10 per turn. They splat, slide off and never touch the drawing itself. The host can turn it off, and muted players' throws are hidden
 - **Tag Team**: Two partners draw the same word on the same canvas and swap the pen every 10 seconds, with a countdown and a sound so nobody misses their go. Undo and Clear only reach what you drew since you got the pen, so partners can't wipe each other's work. Both earn the sketcher's points
+- **Chaos Rounds**: Optional silly rules that last a whole round, in Classic and Tag Team. Upside Down (guessers see the drawing on its head), Blindfold (artists can't see their own lines, 45 seconds at most) or One Colour
 - **Bluff**: The artist draws something like "Penguin with a secret". Everyone else writes a fake title, during the drawing or after it, then votes for the one they think is real. The fakes are unmasked one at a time before the real title appears. Finding the real title is worth 100, each player your fake fools is worth 75, and the artist gets 50 per finder, but nothing if everyone or nobody finds it. Write the real title by accident and you get the 100 at once, but no vote. The host can remove a rude title
 - **Mash-up Words**: Optional two-word mash-ups such as "Penguin Piano", worth 1.5x points to guessers and the sketcher. Either word order counts, and getting one word right tells only you
 - **Sabotage**: Optional. A correct guess earns a random card for that turn: Wobble shakes the sketcher's view, Colour Swap changes their brush (in Tag Team, of whoever has the pen), Fog blurs the picture for players still guessing. Cards only change what people see, never the drawing. They need someone left to guess, so games of two never get any
 - **Impostor**: Everyone gets a card with the same word, except for the impostor, who only gets its category. The pen goes round twice (once with more than 8 players), 8 seconds at a time, and everybody draws in a colour of their own. Then talk it over and vote. Spotting the impostor is worth 100. If they get away, they score 200. If they are caught, they have one guess at the word for 100 points. A tie means they got away
-- **Gallery and Awards**: After the game, look through every drawing, replay or save any of them, and vote for a favourite. Then come the silly awards: Accidental Picasso, Speed Demon, So Close, Nobody Got It and Best Wrong Guess (the host can hide that one). Bluff has its own: Master Bluffer, Human Lie Detector and Too Gullible, and the gallery shows each drawing's best fake. So does Impostor: Master of Disguise, Sherlock and Looked Guilty
+- **Gallery and Awards**: After the game, look through every drawing, replay or save any of them, and vote for a favourite. Then come the silly awards: Accidental Picasso, Speed Demon, So Close, Nobody Got It, Best Wrong Guess (the host can hide that one), Most Pelted for tomatoes and Crowd Favourite for roses. Bluff has its own: Master Bluffer, Human Lie Detector and Too Gullible, and the gallery shows each drawing's best fake. So does Impostor: Master of Disguise, Sherlock and Looked Guilty
 - **Replays**: Watch a drawing again after each turn, or save it as a picture
 - **Clips**: Save a 6-second time-lapse of a drawing with the word and the artist's name (MP4 or WebM, depending on the browser; a picture where video isn't supported)
 - **Reconnecting**: Your seat, score and turn are kept until the game is over, whether you refresh, lose the connection or close the tab. After that, join with the same name in the same browser
@@ -108,7 +109,7 @@ npm install
 npm test
 ```
 
-The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies (joining, settings, the host, rejoining, starting over, malformed messages), players who come and go during turns, joining late, seats, the hurry-up, Bluff's titles, Impostor, and which guesses count.
+The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies (joining, settings, the host, rejoining, starting over, malformed messages), players who come and go during turns, joining late, seats, the hurry-up, artist points, Chaos Rounds, crowd awards, Bluff's titles, Impostor, and which guesses count.
 
 ### Game modes
 Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description, the fewest players to start and to carry on, how many draw together (`artists`), whether titles are written and voted on instead of guessed (`titles`), the seconds that follow the drawing (`afterDrawing`, for the estimated game length) and which settings apply. In `settings`, `packs` is the word packs and `words` is the host's own words. The lobby shows a picker when there is more than one.

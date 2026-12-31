@@ -27,6 +27,8 @@ const Gallery = (() => {
     const times = count => (count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`);
     const AWARDS = {
         picasso: { title: 'Accidental Picasso', icon: '🎨', text: w => `“${w.word}” got ${w.votes} ${w.votes === 1 ? 'vote' : 'votes'}` },
+        pelted: { title: 'Most Pelted', icon: '🍅', text: w => `“${w.word}” took ${w.count} tomatoes` },
+        roses: { title: 'Crowd Favourite', icon: '🌹', text: w => `“${w.word}” got ${w.count} roses` },
         speed: { title: 'Speed Demon', icon: '⚡', text: w => `Got “${w.word}” in ${(w.timeTaken / 1000).toFixed(1)} seconds` },
         close: { title: 'So Close', icon: '🔥', text: w => `${w.count} near ${w.count === 1 ? 'miss' : 'misses'}` },
         nobody: { title: 'Nobody Got It', icon: '🤷', text: w => `“${w.word}” stumped everyone` },
