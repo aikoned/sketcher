@@ -445,7 +445,9 @@ function showWelcomeError(message, field) {
     welcomeError.classList.remove('hidden');
     if (!field) return;
     field.setAttribute('aria-invalid', 'true');
-    field.focus();
+    field.focus({ preventScroll: true });
+    welcomeError.scrollIntoView({ block: 'nearest' });
+    field.scrollIntoView({ block: 'nearest' });
     shake(field);
 }
 
@@ -473,7 +475,9 @@ joinBtn.addEventListener('click', joinLobby);
 
 joinLobbyBtn.addEventListener('click', () => {
     hideWelcomeError();
-    if (!joinLobbyForm.classList.toggle('hidden')) lobbyIdInput.focus();
+    if (joinLobbyForm.classList.toggle('hidden')) return;
+    lobbyIdInput.focus({ preventScroll: true });
+    joinLobbyForm.scrollIntoView({ block: 'nearest' }); // All of it, on small screens
 });
 
 playerNameInput.addEventListener('input', hideWelcomeError);
@@ -519,7 +523,8 @@ if (hasKeyboard) {
 }
 
 startGameBtn.addEventListener('click', () => {
-    socket.emit('startGame', basicSettings());
+    if (isBetweenTurns) socket.emit('nextTurn');
+    else socket.emit('startGame', basicSettings());
 });
 
 // Game modes: { id, name, blurb, minPlayers, settings } as listed by the server. The picker only
@@ -746,10 +751,9 @@ if (copyLobbyBtn) {
     copyLobbyBtn.addEventListener('click', () => {
         if (currentLobbyId) {
             copyText(currentLobbyId).then(() => {
-                copyLobbyBtn.textContent = '✅';
-                setTimeout(() => {
-                    copyLobbyBtn.textContent = '📋';
-                }, 1500);
+                const icon = copyLobbyBtn.querySelector('use');
+                icon.setAttribute('href', '#i-check');
+                setTimeout(() => icon.setAttribute('href', '#i-copy'), 1500);
             }).catch(() => {
                 showError('Failed to copy lobby code');
             });
@@ -1142,10 +1146,15 @@ function updateCustomWordsWarning(savedWords) {
 
 // Settings visibility helpers
 function setSettingsEditable(editable) {
-    const inputs = [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, sabotageInput,
-        customWordsInput, useCustomWordsOnly, ...modePicker.querySelectorAll('input')];
+    // Fixed once the game is on, also while the lobby is only shown because a turn was skipped
+    const gameInputs = [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, sabotageInput,
+        ...modePicker.querySelectorAll('input')];
+    const inputs = [customWordsInput, useCustomWordsOnly];
     const buttons = [saveCustomWordsBtn, ...wordPackToggleBtns];
     
+    gameInputs.forEach(input => {
+        if (input) input.disabled = !editable || isBetweenTurns;
+    });
     inputs.forEach(input => {
         if (input) input.disabled = !editable;
     });
@@ -1340,6 +1349,20 @@ function toggleMutePlayer(playerId, playerName, btn) {
             btn.title = 'Unmute player';
         }
     }
+    updatePlayersList(currentPlayers);
+    updatePlayersScores(currentPlayers);
+}
+
+// For the player lists: their messages, with the button that muted them, are gone after a turn
+function addUnmuteButton(li, player) {
+    if (!mutedPlayers.has(player.id)) return;
+    const button = document.createElement('button');
+    button.className = 'unmute-btn';
+    button.title = `Unmute ${player.name}`;
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-muted"/></svg>';
+    button.addEventListener('click', () => toggleMutePlayer(player.id, player.name));
+    li.appendChild(button);
 }
 
 // Add system message to chat (for correct guesses, announcements, etc.)
@@ -1428,11 +1451,11 @@ if (backToLobbyBtn) {
 }
 
 // Handle return to lobby broadcast from server
-// A new host had to wait for these while a word on the list could be the title they had to find
+// A new host had to wait for these while a word on the list could be one they had to find. They are
+// not saved in this browser: that would replace the new host's own.
 socket.on('customWords', (data) => {
     if (!areWordsHidden) return;
     showCustomWords(data.words);
-    saveHostSettings();
 });
 
 let areWordsHidden = false;
@@ -1440,7 +1463,7 @@ let areWordsHidden = false;
 function showCustomWords(words) {
     areWordsHidden = words === null;
     customWordsInput.value = areWordsHidden ? '' : words.join('\n');
-    customWordsInput.placeholder = areWordsHidden ? 'Hidden until the game is over: one of them may be the real title' : CUSTOM_WORDS_PLACEHOLDER;
+    customWordsInput.placeholder = areWordsHidden ? 'Hidden until the game is over: one of them may come up' : CUSTOM_WORDS_PLACEHOLDER;
 }
 
 socket.on('returnedToLobby', () => {
@@ -1449,7 +1472,7 @@ socket.on('returnedToLobby', () => {
 });
 
 newRoundBtn.addEventListener('click', () => {
-    socket.emit('startGame');
+    socket.emit('nextTurn');
 });
 
 pauseNextRoundBtn.addEventListener('click', () => {
@@ -2680,6 +2703,8 @@ function updatePlayersList(players) {
             li.appendChild(badge);
         }
         
+        addUnmuteButton(li, player);
+        
         // Add kick button for host (but not for themselves)
         if (isHost && player.id !== myPlayerId) {
             if (hasDoodle(player)) {
@@ -2718,6 +2743,8 @@ function updatePlayersScores(players) {
         li.classList.toggle('is-ready', Boolean(player.isReady));
         li.dataset.playerId = player.id;
         setAvatar(li, player);
+        
+        addUnmuteButton(li, player);
         
         // Add kick button for host during game (but not for themselves or the sketcher)
         if (isHost && player.id !== myPlayerId) {
@@ -3083,7 +3110,7 @@ function showDrawingPhase(topic, wordHint, secondsLeft) {
             if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
         } else if (hasGuessedCorrectly) {
             showGuessedTopic(topic);
-            if (unifiedInput) unifiedInput.placeholder = 'You guessed correctly! Chat only now.';
+            if (unifiedInput) unifiedInput.placeholder = 'Correct! Chat away...';
         } else {
             // Word hint with underscores preserving spaces (e.g., "___ _____" for "Ice Cream")
             showWordHint(wordHint);
@@ -3202,7 +3229,7 @@ socket.on('correctGuess', (data) => {
     if (data.playerId === myPlayerId) {
         hasGuessedCorrectly = true;
         canGuess = false;
-        if (unifiedInput) unifiedInput.placeholder = 'You guessed correctly! Chat only now.';
+        if (unifiedInput) unifiedInput.placeholder = 'Correct! Chat away...';
         showGuessedTopic(data.topic);
         Sabotage.stopEffects(); // Fog is only for those still guessing
     }
@@ -3519,7 +3546,6 @@ socket.on('settingsChanged', (data) => {
         applySettingsFromServer({ mode, rounds, drawTime, maxHints, throwStuff, mashups, sabotage });
     } else {
         applySettingsFromServer(data.settings);
-        addSystemChatMessage('Host updated game settings.', 'system');
     }
 });
 
@@ -3579,12 +3605,13 @@ socket.on('closeGuess', (data) => {
     }
 });
 
-// One word of a mash-up, or a typo of one. Only we are told; the guess goes back in the box so the
+// One word of a mash-up, a typo of one, or part of a phrase like "Duck in Boots". Only we are told; the guess goes back in the box so the
 // other word can be added.
 socket.on('partialGuess', (data) => {
     playSound('reaction');
-    addSystemChatMessage(data.isExact ? `🧩 "${data.guess}": You've got one of the words!` : `🧩 "${data.guess}" is close to one of the words!`, 'close-guess');
-    if (!unifiedInput.value) unifiedInput.value = data.isExact ? `${data.guess} ` : data.guess;
+    addSystemChatMessage(data.isPhrase ? `🧩 "${data.guess}": You've got part of it! There's more to the picture.`
+        : data.isExact ? `🧩 "${data.guess}": You've got one of the words!` : `🧩 "${data.guess}" is close to one of the words!`, 'close-guess');
+    if (!unifiedInput.value) unifiedInput.value = data.isExact || data.isPhrase ? `${data.guess} ` : data.guess;
 });
 
 // Emoji reaction handling

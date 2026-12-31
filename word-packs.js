@@ -186,6 +186,12 @@ const wordPacks = {
 
 // Other spellings and names that should also count as correct.
 const wordAliases = {
+    'Skipping Rope': ['Jumping Rope'],
+    'Buff Chicken': ['Muscle Chicken', 'Muscular Chicken', 'Strong Chicken', 'Swole Chicken'],
+    'Dog with a Mustache': ['Dog with a Moustache'],
+    'Ghost on a Bike': ['Ghost on a Bicycle'],
+    'Grandma on a Motorcycle': ['Grandma on a Motorbike'],
+    'Burger with Teeth': ['Hamburger with Teeth'],
     'Donut': ['Doughnut'],
     'French Fries': ['Fries', 'Chips'],
     'Hamburger': ['Burger'],

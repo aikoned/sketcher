@@ -3,7 +3,11 @@ const express = require('express');
 const http = require('http');
 const socketIo = require('socket.io');
 const path = require('path');
-const { wordPacks, wordAliases, mashupWords, bluffPrompts } = require('./word-packs');
+const { wordPacks, mashupWords, bluffPrompts } = require('./word-packs');
+const {
+    ARTICLES, COMMON_WORDS, guessWords, normalizeAnswer, answerFor, isExactAnswer, isCorrectGuess, isNearMiss,
+    isGuessTooClose, containsAnswer, hasPartOfPhrase, hasWholePhrase, partsIn, maskAnswer
+} = require('./answers');
 const { Album, SHAPE_TYPES, isBlank } = require('./album');
 
 const app = express();
@@ -33,7 +37,6 @@ const TIMER_TICK_INTERVAL = 5000;
 const RECONNECTION_GRACE_PERIOD_MS = 30000;
 
 // Anti-spoiler: Minimum word length to consider for censoring (shorter words are too common)
-const MIN_WORD_LENGTH_FOR_CENSORING = 3;
 
 const MAX_NAME_LENGTH = 20;
 const MAX_DRAWING_ACTIONS = 50000; // Enough for a 300s round drawn non-stop
@@ -95,6 +98,8 @@ const PEN_SECONDS = secondsFromEnv('PEN_SECONDS', 10); // Tag Team: how long eac
 const MIN_PEN_SECONDS = Math.min(3, PEN_SECONDS); // No swap that leaves less of the turn than this
 const PEN_GRACE_MS = 1000; // For the last of a stroke to arrive once the pen is called back
 
+const ARTIST_RETURN_SECONDS = secondsFromEnv('ARTIST_RETURN_SECONDS', 8); // A drawing waits this long for an artist who dropped
+
 const PAIRING_ATTEMPTS = 300; // Random ways to pair players up, of which the best is used
 
 // Game modes, in the order the lobby shows them. Players only see a picker once there are two.
@@ -143,140 +148,6 @@ const DEFAULT_MODE = 'classic';
 const publicModes = Object.entries(GAME_MODES).map(([id, mode]) => ({ id, ...mode }));
 const modeOf = lobby => GAME_MODES[lobby.mode];
 const applies = (lobby, setting) => modeOf(lobby).settings.includes(setting);
-
-// Calculate Levenshtein distance for near-miss detection
-function levenshteinDistance(str1, str2) {
-    const m = str1.length;
-    const n = str2.length;
-    const dp = Array(m + 1).fill(null).map(() => Array(n + 1).fill(0));
-    
-    for (let i = 0; i <= m; i++) dp[i][0] = i;
-    for (let j = 0; j <= n; j++) dp[0][j] = j;
-    
-    for (let i = 1; i <= m; i++) {
-        for (let j = 1; j <= n; j++) {
-            if (str1[i - 1] === str2[j - 1]) {
-                dp[i][j] = dp[i - 1][j - 1];
-            } else {
-                dp[i][j] = 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
-            }
-        }
-    }
-    return dp[m][n];
-}
-
-// Guess matching. Case, accents, spaces, punctuation and the words a/an/the never matter.
-const ARTICLES = new Set(['a', 'an', 'the']);
-
-function guessWords(text) {
-    const plain = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toLowerCase();
-    return plain.split(/[\s\p{P}\p{S}]+/u).filter(Boolean);
-}
-
-function normalizeAnswer(text) {
-    const words = guessWords(text);
-    // Fall back for text that is nothing but articles or symbols
-    return words.filter(w => !ARTICLES.has(w)).join('') || words.join('') || text.toLowerCase().trim();
-}
-
-const aliasesOf = topic => (Object.hasOwn(wordAliases, topic) ? wordAliases[topic] : []);
-
-// A word plus any other names for it, normalized
-function acceptedNames(word) {
-    return [...new Set([word, ...aliasesOf(word)].map(normalizeAnswer))];
-}
-
-// Everything that guesses and chat are checked against. parts are the two words of a mash-up.
-//   accepted     normalized answers
-//   plainWords   single words that give the topic away
-//   partNames    for a mash-up, the normalized names of each of its words
-function answerFor(topic, parts = null) {
-    const plainWords = (parts || [topic]).flatMap(word => [word, ...aliasesOf(word)]).flatMap(guessWords)
-        .filter(w => w.length >= MIN_WORD_LENGTH_FOR_CENSORING && !COMMON_WORDS.has(w));
-    if (!parts) return { accepted: acceptedNames(topic), plainWords, partNames: [] };
-    
-    const partNames = parts.map(acceptedNames);
-    const [first, second] = partNames;
-    const accepted = first.flatMap(a => second.flatMap(b => [a + b, b + a]));
-    return { accepted: [...new Set(accepted)], plainWords, partNames };
-}
-
-function isCorrectGuess(guess, { accepted }) {
-    // The second form keeps a lone "a", for answers that are spelled out ("c a t")
-    return accepted.includes(normalizeAnswer(guess)) || accepted.includes(guessWords(guess).join(''));
-}
-
-// Every run of neighbouring words, joined: "is it ice cream" gives "is", "isit", ..., "icecream"
-function wordRuns(words, maxLength) {
-    const runs = [];
-    for (let start = 0; start < words.length; start++) {
-        let text = '';
-        for (let end = start; end < words.length; end++) {
-            text += words[end];
-            if (text.length > maxLength) break;
-            runs.push({ text, start, end });
-        }
-    }
-    return runs;
-}
-
-function isNearMiss(text, answer) {
-    const threshold = answer.length < 6 ? 1 : Math.max(2, Math.floor(answer.length * 0.2));
-    if (Math.abs(text.length - answer.length) > threshold) return false;
-    const distance = levenshteinDistance(text, answer);
-    return distance > 0 && distance <= threshold && distance < answer.length;
-}
-
-// A wrong guess that is a typo away from the answer, on its own or inside a sentence
-function isGuessTooClose(guess, accepted) {
-    const normalized = normalizeAnswer(guess);
-    const words = guessWords(guess).filter(w => !ARTICLES.has(w));
-    return accepted.some(answer =>
-        isNearMiss(normalized, answer) ||
-        // Short words are a letter away from too many others to look for them in sentences
-        (answer.length >= 5 && wordRuns(words, answer.length + 6).some(run => isNearMiss(run.text, answer))));
-}
-
-// Check if a wrong guess spells out the whole answer, e.g. "is it a cat"
-function containsAnswer(guess, accepted) {
-    const words = guessWords(guess);
-    const withoutArticles = words.filter(w => !ARTICLES.has(w));
-    return accepted.some(answer =>
-        [words, withoutArticles].some(list => wordRuns(list, answer.length).some(run => run.text === answer)));
-}
-
-// Too common to give a topic like "Beauty and the Beast" away on their own
-const COMMON_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'into', 'out', 'off', 'you', 'your', 'are', 'all', 'its']);
-
-// How many words of a mash-up a guess contains
-const partsIn = (guess, { partNames }) => partNames.filter(names => containsAnswer(guess, names)).length;
-
-// Mask the answer in chat sent by someone who already knows it. Whole tokens are masked so
-// the surrounding letters don't give the word away.
-function maskAnswer(message, answer) {
-    const accepted = [...answer.accepted, ...answer.partNames.flat()];
-    const plain = (message.match(/\S+/g) || []).map(token => guessWords(token).join(''));
-    
-    const leaks = plain.map(text => answer.plainWords.some(w => text.includes(w)));
-    // Runs of tokens that make up the answer, with or without articles in between
-    for (const skipArticles of [false, true]) {
-        const kept = plain.map((text, index) => ({ text, index }))
-            .filter(({ text }) => text && !(skipArticles && ARTICLES.has(text)));
-        for (const run of wordRuns(kept.map(k => k.text), Math.max(...accepted.map(a => a.length)))) {
-            if (!accepted.includes(run.text)) continue;
-            for (let i = run.start; i <= run.end; i++) leaks[kept[i].index] = true;
-        }
-    }
-    let index = 0;
-    const masked = message.replace(/\S+/g, token => (leaks[index++] ? '#'.repeat(token.length) : token));
-    
-    // Spelled out across tokens ("c a t", "c.a.t"): mask everything
-    const rest = guessWords(masked).join('');
-    if (accepted.some(a => a.length >= MIN_WORD_LENGTH_FOR_CENSORING && rest.includes(a))) {
-        return masked.replace(/\S/g, '#');
-    }
-    return masked;
-}
 
 // Fisher-Yates shuffle, in place
 function shuffle(items) {
@@ -643,6 +514,16 @@ function sendPen(lobby) {
     if (status) io.to(lobby.id).emit('pen', status);
 }
 
+// Every artist is gone in the middle of the drawing
+function endAbandonedDrawing(lobby, player) {
+    if (modeOf(lobby).titles && isBlank(lobby.drawingData)) {
+        player.hasDrawn = false; // They may try again
+        skipTurn(lobby, 'left before drawing anything');
+    } else {
+        finishDrawing(lobby);
+    }
+}
+
 // An artist dropped or left. Whoever is still there carries on.
 function handleArtistGone(lobby, player) {
     if (isTitlePhase(lobby)) return; // Their work is done
@@ -660,11 +541,10 @@ function handleArtistGone(lobby, player) {
         return;
     }
     if (!remaining) {
-        if (modeOf(lobby).titles && isBlank(lobby.drawingData)) {
-            player.hasDrawn = false; // They may try again
-            skipTurn(lobby, 'left before drawing anything');
-        } else {
-            finishDrawing(lobby);
+        // After a refresh they are back in a moment
+        if (!lobby.players.has(player.id)) endAbandonedDrawing(lobby, player);
+        else if (!lobby.artistTimer) {
+            lobby.artistTimer = setTimeout(() => endAbandonedDrawing(lobby, player), ARTIST_RETURN_SECONDS * 1000);
         }
         return;
     }
@@ -676,9 +556,12 @@ function handleArtistGone(lobby, player) {
 // An artist is back in the middle of the drawing
 function handleArtistBack(lobby, player) {
     if (lobby.gameState !== 'drawing' || !isArtist(lobby, player)) return;
+    clearTimeout(lobby.artistTimer);
+    lobby.artistTimer = null;
     player.hasDrawn = true;
     lobby.tookPart.add(player);
-    if (!lobby.pen.swapsAt) planPenSwap(lobby);
+    if (!isPresent(lobby, lobby.pen.holder)) givePen(lobby, player); // Their partner had it, and is gone too
+    else if (!lobby.pen.swapsAt) planPenSwap(lobby);
 }
 
 function clearTurnTimers(lobby) {
@@ -688,6 +571,8 @@ function clearTurnTimers(lobby) {
     clearTimeout(lobby.nextTurnTimer);
     clearTimeout(lobby.voteTimer);
     clearTimeout(lobby.penTimer);
+    clearTimeout(lobby.artistTimer);
+    lobby.artistTimer = null;
     lobby.penTimer = null;
     lobby.turnTimer = null;
     lobby.hintTimer = null;
@@ -717,6 +602,9 @@ function whatIsNext(lobby) {
     if (waitingToDraw(lobby).length > 0) return 'turn';
     return lobby.currentRound < lobby.totalRounds ? 'round' : 'end';
 }
+
+// Someone who dropped may still be back for their turn before the break is over
+const isTurnOwed = lobby => [...lobby.players.values()].some(p => p.disconnected && !p.hasDrawn);
 
 function advanceGame(lobby) {
     const next = whatIsNext(lobby);
@@ -1034,7 +922,7 @@ function endTurn(lobby, forceEnd = false) {
         ...roundProgress(lobby),
         replayData: lobby.drawingData
     };
-    publishTurnEnd(lobby, forceEnd || whatIsNext(lobby) === 'end');
+    publishTurnEnd(lobby, forceEnd || (whatIsNext(lobby) === 'end' && !isTurnOwed(lobby)));
 }
 
 function publishTurnEnd(lobby, gameEnded) {
@@ -1076,7 +964,7 @@ function tidyTitle(text) {
 // Whether a title is the real one, or so nearly that both on the list would make no sense
 function isTitleTooClose(title, topic, answer) {
     const normalized = normalizeAnswer(title);
-    if (isCorrectGuess(title, answer) || answer.accepted.some(real => real.length >= 5 && isNearMiss(normalized, real))) return true;
+    if (isExactAnswer(title, answer) || answer.accepted.some(real => real.length >= 5 && isNearMiss(normalized, real))) return true;
     // One word turns up in many innocent titles: only longer topics are looked for inside them
     if (guessWords(topic).length < 2) return false;
     if (isGuessTooClose(title, answer.accepted) || containsAnswer(title, answer.accepted)) return true;
@@ -1579,9 +1467,9 @@ function skipTurn(lobby, why = 'left before choosing a word') {
     updateNextTurnTimer(lobby);
 }
 
-// For the host's screen; null while a word on the list may be the title they have to find. Whoever
-// typed them in knows them anyway.
-const mayListWords = (lobby, player) => !(lobby.gameActive && modeOf(lobby).titles) || lobby.customWordsBy === player;
+// For the host's screen; null while a word on the list may be one they have to find. Whoever typed
+// them in knows them anyway.
+const mayListWords = (lobby, player) => !lobby.gameActive || lobby.customWords.length === 0 || lobby.customWordsBy === player;
 const customWordsFor = (lobby, player) => (mayListWords(lobby, player) ? lobby.customWords : null);
 
 function setHost(lobby, player) {
@@ -1822,6 +1710,9 @@ io.on('connection', (socket) => {
             players: publicPlayers(lobby),
             settings: lobbySettings(lobby)
         });
+        // Everyone else may be gone, the host included
+        const host = lobby.players.get(lobby.hostId);
+        if (!host || host.disconnected) setHost(lobby, player);
         io.to(lobby.id).emit('playerJoined', {
             players: publicPlayers(lobby)
         });
@@ -1850,6 +1741,19 @@ io.on('connection', (socket) => {
             startRound(lobby);
         }
         
+        advanceGame(lobby);
+    });
+    
+    // Cuts the break after a turn short. Unlike startGame it never starts a new game, so a second click
+    // is harmless.
+    on('nextTurn', () => {
+        const lobby = hostedLobby('start the next turn');
+        if (!lobby || !lobby.gameActive || lobby.gameState !== 'finished') return;
+        const { minToContinue } = modeOf(lobby);
+        if (connectedPlayers(lobby).length < minToContinue) {
+            socket.emit('error', { message: `Need at least ${minToContinue} players to go on` });
+            return;
+        }
         advanceGame(lobby);
     });
     
@@ -2072,7 +1976,7 @@ io.on('connection', (socket) => {
         
         // Wrong guess: show it in chat. If it spells out the answer, players who are still
         // guessing must not see it.
-        const isSpoiler = parts > 0 || containsAnswer(guess, answer.accepted);
+        const isSpoiler = parts > 0 || containsAnswer(guess, answer.accepted) || hasWholePhrase(guess, answer);
         if (isSpoiler) noteNearMiss(lobby, player, guess);
         else noteWrongGuess(lobby, player, guess);
         for (const [playerId, p] of lobby.players) {
@@ -2086,6 +1990,7 @@ io.on('connection', (socket) => {
         
         if (parts === 1) socket.emit('partialGuess', { guess: guess, isExact: true });
         else if (isSpoiler) socket.emit('closeGuess', { guess: guess });
+        else if (hasPartOfPhrase(guess, answer)) socket.emit('partialGuess', { guess: guess, isPhrase: true });
     };
     
     on('guess', (data) => handleGuess(data.guess));

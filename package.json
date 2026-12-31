@@ -7,6 +7,9 @@
     "start": "node server.js",
     "test": "node --test --test-timeout=60000 test/server/*.test.js"
   },
+  "engines": {
+    "node": ">=18"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",

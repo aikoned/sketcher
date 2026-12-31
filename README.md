@@ -11,7 +11,7 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 - **Topic Choices**: Sketcher gets 3 topics and 15 seconds to choose; after that one is picked for them
 - **Automatic Turns**: The next turn starts by itself after 10 seconds; the host can pause it or start early
 - **Word Packs**: 10 categories in 3 difficulties, plus your own words, with no repeats within a game
-- **Forgiving Guesses**: Capitals, accents, spaces, punctuation and "a/an/the" don't matter, and common alternatives count. A near miss tells only the player who guessed it
+- **Forgiving Guesses**: Capitals, accents, spaces, punctuation and "a/an/the" don't matter, and common alternatives count. For topics like "Duck in Boots" other wordings do too, such as "duck wearing boots". A near miss or part of the answer tells only the player who guessed it
 - **Real-time Drawing**: All players see the drawing as it happens
 - **Competitive Scoring**: 
   - Guessers earn points based on speed and order (100pts for first, decreasing by 20pts per position)
@@ -53,7 +53,7 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 ## Installation & Setup
 
 ### Prerequisites
-- Node.js (v14 or higher)
+- Node.js 18 or higher
 - npm (comes with Node.js)
 
 ### Running the Game
@@ -95,7 +95,7 @@ npm install
 npm test
 ```
 
-The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies: joining, settings, the host, rejoining, starting over and malformed messages.
+The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies (joining, settings, the host, rejoining, starting over, malformed messages), players who come and go during turns, and which guesses count.
 
 ### Game modes
 Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description, the fewest players to start and to carry on, how many draw together (`artists`), whether titles are written and voted on instead of guessed (`titles`), the seconds that follow the drawing (`afterDrawing`, for the estimated game length) and which settings apply. In `settings`, `packs` is the word packs and `words` is the host's own words. The lobby shows a picker when there is more than one.
