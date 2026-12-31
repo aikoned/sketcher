@@ -6,6 +6,7 @@
  *   Impostor.show(data)         the server's "impostorPhase" message
  *   Impostor.setVote(id)        our vote was counted
  *   Impostor.setWaiting(count)  how many still have to vote
+ *   Impostor.handIn()           the time is up: send the guess we have typed
  *   Impostor.phase()            accusing, lastguess, unmasked or null
  *   Impostor.isHidden(data)     whether the result is still a secret on this screen
  *   Impostor.headline(), tabTitle()  for the word box and the browser tab
@@ -173,10 +174,19 @@ const Impostor = (() => {
             shake($('titleInput'));
             return;
         }
+        sendGuess(guess);
+    });
+
+    function sendGuess(guess) {
         hasSent = true;
         setFormEnabled(false);
         socket.emit('impostorGuess', { guess });
-    });
+    }
+
+    function handIn() {
+        const guess = $('titleInput').value.trim();
+        if (phase === 'lastguess' && isImpostor() && !hasSent && guess) sendGuess(guess);
+    }
 
     // The mask comes off. If they were caught, everyone knows who it is already.
     const unmaskAt = ({ caught }) => (caught ? 0 : UNMASK_MS);
@@ -300,5 +310,5 @@ const Impostor = (() => {
         $('titlePoints').replaceChildren();
     }
 
-    return Object.freeze({ show, setVote, setWaiting, phase: () => phase, isHidden, headline, tabTitle, caption, focus, close });
+    return Object.freeze({ show, setVote, setWaiting, handIn, phase: () => phase, isHidden, headline, tabTitle, caption, focus, close });
 })();

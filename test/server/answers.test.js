@@ -113,4 +113,19 @@ describe('chat', () => {
         assert.equal(mask('nice one, in time', 'Duck in Boots'), 'nice one, in time');
         assert.equal(mask('well done', 'Ice Cream'), 'well done');
     });
+
+    test('hides the length where that is a secret', () => {
+        const hide = message => maskAnswer(message, answerFor('Duck in Boots'), true);
+        assert.equal(hide('it is a duck in boots, really'), 'it is a ### really');
+        assert.equal(hide('nice one'), 'nice one');
+    });
+
+    test('emoji', () => {
+        assert.ok(isRight('🐱', '🐱'));
+        assert.ok(isRight('👍🏽', '👍'));
+        assert.ok(isRight('❤', '❤️'));
+        assert.ok(!isRight('🐶', '🐱'));
+        assert.ok(!mask('look: 🐱!', '🐱').includes('🐱'));
+        assert.equal(mask('look: 🐶', '🐱'), 'look: 🐶');
+    });
 });

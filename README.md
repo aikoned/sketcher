@@ -63,7 +63,7 @@ Everyone writes something silly at the same time. The next player draws it, the 
 - **Forgiving guesses**: capitals, accents, punctuation and "a/an/the" don't matter, and common alternatives count. Only you are told about a near miss
 - **Drawing tools**: pen, eraser, fill, shapes, colour picker, opacity, grid, undo and redo
 - **Join any time** with the lobby code. In Impostor and Telephone, you watch until the next drawing or game
-- **Come back** after a refresh or a lost connection: your seat and score are kept until the game is over
+- **Come back** after a refresh or a lost connection: your seat and score are kept until the game is over, also if you left and join again
 
 **After the game**
 - **Gallery**: replay every drawing and vote for a favourite
@@ -105,7 +105,7 @@ There is no database: lobbies live in memory, so restarting the server ends any 
 | `SHOW_PAUSE_SECONDS` | 3 | Telephone: extra time at the end of a chain |
 | `HURRY_SECONDS` | 20 | Time left once 75% of the guessers have the word |
 | `AWAY_SECONDS` | 30 | How long a dropped player counts as present; after that nothing waits for them |
-| `ARTIST_RETURN_SECONDS` | 8 | How long a drawing waits for an artist who dropped |
+| `ARTIST_RETURN_SECONDS` | 8 | How long a turn waits for a player who dropped: the artist, or the last one to guess, write or vote |
 | `VOTE_SECONDS` | 60 | Time to vote in the gallery |
 | `SABOTAGE_COOLDOWN_SECONDS` | 5 | Wait after one sabotage before the next |
 | `ALLOWED_ORIGINS` | same origin only | Comma-separated list of other origins allowed to connect |
@@ -167,8 +167,8 @@ Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description,
 
 - **Classic**: one player draws.
 - **Tag Team**: players who haven't drawn this round are paired up, with new partners each round where possible. With an odd number, the last one draws with someone who has already had a turn. If a partner drops out, the other keeps the pen and swapping resumes when they return. With three players left the game goes on (a pair and one guesser); with two it ends.
-- **Bluff**: a turn goes choosing, drawing, writing, voting, reveal. Each phase ends early once every connected player who has to act has done so. Titles are accepted from the start of the drawing, and writing is skipped if everyone has one by the end of it. A title too close to the real one counts as finding it: that player gets their points, is told the title in private, and can't write, vote or chat until the reveal. Each player has 4 tries per turn. Matching fakes are merged and their authors all score. With fewer than 3 titles, made-up ones from "The house" are added. If the artist leaves, the turn carries on with what they drew, or is skipped if the canvas is empty. With two players left the game ends. Points are the `TITLE_POINTS` constants.
-- **Impostor**: a turn goes choosing (reading the cards), drawing, accusing, lastguess (only if the impostor was caught) and unmasked. A round is one drawing. Everyone is an artist and the pen follows a queue. Only lines and shapes up to a certain size are allowed, in a colour the server sets. Someone who drops keeps their remaining goes. Latecomers watch until the next drawing. If the impostor leaves for good, the turn ends without points. Points are the `IMPOSTOR_POINTS` constants.
+- **Bluff**: a turn goes choosing, drawing, writing, voting, reveal. Each phase ends early once every player who has to act has done so, not counting those who dropped more than `ARTIST_RETURN_SECONDS` ago. Titles are accepted from the start of the drawing, and writing is skipped if everyone has one by the end of it. A title too close to the real one counts as finding it: that player gets their points, is told the title in private, and can't write, vote or chat until the reveal. Each player has 4 tries per turn. Matching fakes are merged and their authors all score. With fewer than 3 titles, made-up ones from "The house" are added. If the artist leaves, the turn carries on with what they drew, or is skipped if the canvas is empty. With two players left the game ends. Points are the `TITLE_POINTS` constants.
+- **Impostor**: a turn goes choosing (reading the cards), drawing, accusing, lastguess (only if the impostor was caught) and unmasked. A round is one drawing. Everyone is an artist and the pen follows a queue. Only lines and shapes up to a certain size are allowed, in a colour the server sets. Someone who drops keeps their remaining goes. Latecomers watch until the next drawing. If the impostor leaves for good, the turn ends without points, or starts over with new cards if nothing has been drawn. Once caught, leaving doesn't save them. Points are the `IMPOSTOR_POINTS` constants.
 - **Telephone**: `telephone.js` keeps the chains and says who has to do what; `server.js` has the clock and the connections. The states are passing (one step, for everyone at the same time) and showing. There are as many steps as players, up to 7, and nobody gets the same chain twice. Every player has a drawing of their own in a drawing step. A step ends when everyone is done or time runs out, and what was written or drawn by then counts. Missing lines are written by "The house"; a drawing nobody made stays blank. Latecomers watch and can chat until the next game.
 
 To ask who may do what, use `isArtist(lobby, player)` (knows the word, doesn't guess) and `hasPen(lobby, player)` (may change the drawing).

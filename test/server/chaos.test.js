@@ -75,6 +75,14 @@ describe('Chaos rounds', () => {
         assert.equal(other.artist.last('topicSelected').drawTime, 120);
     });
 
+    test('Blindfold: no card that shakes a canvas nobody sees', async () => {
+        const turn = await drawWith('blindfold', 6, { sabotage: true });
+        for (const guesser of turn.guessers.slice(0, 4)) {
+            await guesser.guess(turn.topic);
+            assert.ok(['swap', 'fog'].includes(guesser.last('sabotageCard').card));
+        }
+    });
+
     test('not in modes without it, and junk is ignored', async () => {
         const lobby = await game.createLobby(4, { words: WORDS, settings: { rounds: 1, chaos: 'always', mode: 'bluff' } });
         assert.equal((await lobby.startTurn()).round.chaos, null);

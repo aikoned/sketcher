@@ -198,7 +198,7 @@ describe('the last few guessers', () => {
         const turn = await lobby.startDrawing();
         await turn.solve(turn.guessers.slice(0, 3));
         assert.equal(turn.artist.count('hurryUp'), 0);
-        await lobby.drop(turn.guessers[4]);
+        await lobby.leave(turn.guessers[4]);
         assert.equal(turn.artist.count('hurryUp'), 1);
     });
 });

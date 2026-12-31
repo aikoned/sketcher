@@ -71,6 +71,7 @@ describe('Impostor', () => {
         await insiders[1].chat(word.toLowerCase());
         const back = await turn.lobby.rejoin(impostor);
         assert.equal(back.last('rejoinSuccess').role.isImpostor, true);
+        delete back.last('rejoinSuccess').customWords; // Sent to the host, who wrote them
         for (const player of [impostor, back]) assert.ok(!JSON.stringify(player.log).toLowerCase().includes(word.toLowerCase()));
     });
 

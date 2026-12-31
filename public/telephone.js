@@ -4,6 +4,7 @@
  * Drawing is the ordinary canvas: see showPassTask() in game.js.
  *
  *   Telephone.showTask(data)     the server's "passTask" message
+ *   Telephone.refresh(data)      the same task again, after a while in another tab
  *   Telephone.accept(data)       what we handed in was taken, or we took it back
  *   Telephone.setWaiting(count)  how many are still busy
  *   Telephone.handIn()           the time is up: send what we have typed
@@ -29,6 +30,7 @@ const Telephone = (() => {
     let show = null; // Where the show is: { chain, chains, starter, shown, isChainOver, isLastChain }
     let entries = [];
     let draftTimeout = null;
+    let sentText = null; // Handed in, but not confirmed yet
     let replay = 0; // Goes up with every drawing on stage, so an unfinished replay knows to stop
 
     function el(tag, className, text) {
@@ -70,6 +72,8 @@ const Telephone = (() => {
     function showTask(data) {
         task = data;
         isDone = data.isDone === true;
+        stopDraft();
+        sentText = null;
         show = null;
         if (!isWriting()) {
             $('titlePanel').classList.add('hidden');
@@ -97,9 +101,20 @@ const Telephone = (() => {
             isDone ? 'is-good' : '');
     }
 
+    function refresh(data) {
+        task = data;
+        isDone = data.isDone === true;
+        renderDone();
+        setWaiting(data.waitingFor);
+    }
+
     function accept(data) {
         isDone = data.isDone;
-        if (data.text !== undefined && isWriting()) $('titleInput').value = data.text;
+        // A draft would take back what was just handed in
+        if (isDone) stopDraft();
+        // Unless we typed on meanwhile
+        if (data.text !== undefined && isWriting() && $('titleInput').value === sentText) $('titleInput').value = data.text;
+        sentText = null;
         renderDone();
     }
 
@@ -107,13 +122,19 @@ const Telephone = (() => {
         if (isWriting()) $('titleWaiting').textContent = count === 0 ? '' : `Waiting for ${count}`;
     }
 
-    function send(isFinal) {
+    function stopDraft() {
         clearTimeout(draftTimeout);
         draftTimeout = null;
+    }
+
+    function send(isFinal) {
+        stopDraft();
+        if (isFinal) sentText = $('titleInput').value;
         if (isWriting()) socket.emit('passText', { step: task.step, text: $('titleInput').value, isFinal });
     }
 
-    const handIn = () => { if (isWriting() && !isDone) send(false); };
+    const isTyping = () => isWriting() && !isDone && sentText === null;
+    const handIn = () => { if (isTyping()) send(false); };
 
     $('titleForm').addEventListener('submit', (e) => {
         e.preventDefault();
@@ -123,7 +144,7 @@ const Telephone = (() => {
     });
     $('titleInput').addEventListener('input', () => {
         // Once it is handed in, changes count when we press the button again
-        if (isWriting() && !isDone && draftTimeout === null) draftTimeout = setTimeout(send, DRAFT_MS, false);
+        if (isTyping() && draftTimeout === null) draftTimeout = setTimeout(send, DRAFT_MS, false);
     });
 
     // The show
@@ -254,8 +275,8 @@ const Telephone = (() => {
     }
 
     function close() {
-        clearTimeout(draftTimeout);
-        draftTimeout = null;
+        stopDraft();
+        sentText = null;
         replay++;
         if (task === null && show === null) return;
         task = null;
@@ -275,7 +296,7 @@ const Telephone = (() => {
     }
 
     return Object.freeze({
-        showTask, accept, setWaiting, handIn, showChain, addEntry, hideLine, headline, focus, close,
+        showTask, refresh, accept, setWaiting, handIn, showChain, addEntry, hideLine, headline, focus, close,
         task: () => task, isDone: () => isDone, isShowing: () => show !== null
     });
 })();

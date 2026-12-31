@@ -133,7 +133,7 @@ const SketcherClip = (() => {
             document.fonts.load(`700 40px ${getComputedStyle(document.documentElement).getPropertyValue(name)}`, topic + artist)
         ))).catch(() => {});
 
-        const board = createBoard(document.createElement('canvas'), 1);
+        const board = createBoard(document.createElement('canvas'), CANVAS_SCALE);
         const frame = createFrame(topic, artist);
         frame.paint(board.canvas);
 

@@ -136,7 +136,7 @@ const Gallery = (() => {
             if (!isWanted()) return;
             const data = await fetchDrawing(id);
             if (!isWanted()) return;
-            thumbBoard = thumbBoard || createBoard(document.createElement('canvas'), 1);
+            thumbBoard = thumbBoard || createBoard(document.createElement('canvas'), CANVAS_SCALE);
             thumbBoard.clear();
             if (!await paintAll(thumbBoard, unpack(data), isWanted)) return;
             canvas.getContext('2d').drawImage(thumbBoard.canvas, 0, 0, canvas.width, canvas.height);
@@ -368,7 +368,7 @@ const Gallery = (() => {
         const { actions } = open;
         const run = ++replay;
         const isWanted = () => replay === run;
-        const board = createBoard($('drawingView'), 2);
+        const board = createBoard($('drawingView'), CANVAS_SCALE);
         if (atOnce) {
             await paintAll(board, actions, isWanted);
             return;

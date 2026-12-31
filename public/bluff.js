@@ -10,6 +10,7 @@
  *   Bluff.setVote(id)           our vote was counted
  *   Bluff.setWaiting(count)     how many still have to write or vote
  *   Bluff.remove(id)            the host removed a title
+ *   Bluff.handIn()              the time is up: send what we have typed
  *   Bluff.phase()               drafting, writing, voting, reveal or null
  *   Bluff.focus()               go to our title field. False if there is none
  *   Bluff.close()
@@ -160,6 +161,11 @@ const Bluff = (() => {
         else shake($('titleInput'));
     });
     $('titleInput').addEventListener('input', () => $('titleInput').removeAttribute('aria-invalid'));
+
+    function handIn() {
+        const title = $('titleInput').value.trim();
+        if (phase === 'writing' && !isArtist && nailed === null && !$('titleInput').disabled && title && title !== myTitle) socket.emit('submitTitle', { title });
+    }
 
     // Voting
     function showVoting(data, isNew) {
@@ -370,5 +376,5 @@ const Bluff = (() => {
         $('titlePoints').replaceChildren();
     }
 
-    return Object.freeze({ show, setTitle, setNailed, refuse, setVote, setWaiting, remove, phase: () => phase, headline, tabTitle, focus, close });
+    return Object.freeze({ show, setTitle, setNailed, refuse, setVote, setWaiting, remove, handIn, phase: () => phase, headline, tabTitle, focus, close });
 })();

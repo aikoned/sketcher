@@ -3,15 +3,16 @@
 // gets the same chain twice. This keeps track of who has to do what; server.js has the clock and the
 // connections. Players are compared by identity only.
 const MAX_STEPS = 7; // Odd, so that long chains end in words
-const MAX_SHEET_ACTIONS = 12000; // Everyone has a sheet at the same time
 
 const isTextStep = step => step % 2 === 0;
 
 class Telephone {
-    // players: in a random order. spareText(): something to write for whoever didn't
-    constructor(players, spareText) {
+    // players: in a random order. spareText(): something to write for whoever didn't. maxActions: how
+    // much one drawing may hold
+    constructor(players, spareText, maxActions = Infinity) {
         this.players = players;
         this.spareText = spareText;
+        this.maxActions = maxActions;
         this.steps = Math.min(players.length, MAX_STEPS);
         this.step = -1;
         this.chains = players.map(starter => ({ starter, entries: [] }));
@@ -35,7 +36,7 @@ class Telephone {
         if (this.isOver) return;
         for (const player of this.players) {
             if (this.kind === 'write') this.ideas.set(player, this.spareText());
-            if (this.kind === 'draw') this.sheets.set(player, { drawingData: [], undoneActions: [], from: 0, maxActions: MAX_SHEET_ACTIONS });
+            if (this.kind === 'draw') this.sheets.set(player, { drawingData: [], undoneActions: [], from: 0, maxActions: this.maxActions });
         }
     }
     

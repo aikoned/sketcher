@@ -28,6 +28,7 @@ describe('turns', () => {
         const { turn, last } = await reachLastButOne(lobby);
         await lobby.drop(last);
         await turn.solve(turn.guessers.filter(player => player !== last));
+        await waitFor(() => turn.artist.count('roundEnded') === 2, 'the end of the turn');
         assert.equal(turn.artist.last('roundEnded').gameEnded, false, 'the game waits for the break to be over');
         await lobby.rejoin(last);
         const next = await lobby.waitForTurn(3);
@@ -49,6 +50,7 @@ describe('turns', () => {
         await turn.solve(turn.guessers.filter(player => player !== last));
         const host = lobby.connected.find(player => player === lobby.host || player.count('becameHost'));
         const started = host.count('roundStarted');
+        await waitFor(() => host.count('roundEnded') === started, 'the end of the turn');
         host.emit('nextTurn');
         await host.send('nextTurn');
         assert.ok(host.last('roundEnded').gameEnded);

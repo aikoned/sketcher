@@ -178,8 +178,8 @@
         return renderFor(node, name, chosen);
     }
 
-    const nameInput = $('playerNameInput');
-    const myName = () => (sessionStorage.getItem('playerName') || (nameInput && nameInput.value) || '').trim();
+    // The name the lobby knows us by, which nobody else has: a second Ann is called "Ann 2"
+    const myName = () => (currentPlayers.find(player => player.id === myPlayerId) || { name: null }).name;
 
     /* Player lists ------------------------------------------------------- */
     const pop = node => animate(node, [

@@ -1522,6 +1522,11 @@ button.title-pick:not([aria-disabled="true"]):active { transform: translateY(4px
 .award-close { --c: var(--tomato); }
 .award-nobody { --c: var(--sky); }
 .award-wrong { --c: var(--lime); }
+.award-pelted { --c: var(--tomato); }
+.award-roses { --c: var(--pink); }
+.award-escape { --c: var(--yellow); }
+.award-sleuth { --c: var(--sky); }
+.award-blamed { --c: var(--lime); }
 .award h3 { height: 25px; margin-bottom: 25px; padding-left: 38px; font-size: 1.4rem; white-space: nowrap; color: var(--ink); }
 .award-icon { position: absolute; left: 14px; top: 9px; font-size: 1.7rem; line-height: 1.1; }
 .award-winner { display: flex; align-items: center; gap: 11px; }

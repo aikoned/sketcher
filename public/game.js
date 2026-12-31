@@ -184,6 +184,19 @@ function getClientId() {
 }
 const clientId = getClientId();
 
+// For this tab only. A browser that blocks storage can play, but not return after a refresh.
+const session = {
+    get(key) {
+        try { return sessionStorage.getItem(key); } catch (e) { return null; }
+    },
+    set(key, value) {
+        try { sessionStorage.setItem(key, value); } catch (e) { /* Blocked */ }
+    },
+    remove(key) {
+        try { sessionStorage.removeItem(key); } catch (e) { /* Blocked */ }
+    }
+};
+
 // New feature elements
 const darkModeToggle = document.getElementById('darkModeToggle');
 const saveDrawingBtn = document.getElementById('saveDrawingBtn');
@@ -403,28 +416,39 @@ function loadPersistentSettings() {
     }
 }
 
-// QOL: Save persistent settings to localStorage
+let ownBrushSize = null; // What the brush size was before a role limited it: see setRole()
+let savedSettings = {}; // As they were last loaded or saved by this tab
+
+function persistentSettings() {
+    const settings = {
+        sketcher_avatar: JSON.stringify(myAvatar),
+        sketcher_recentColors: JSON.stringify(recentColors),
+        sketcher_brushSize: ownBrushSize ?? brushSize.value,
+        sketcher_brushOpacity: brushOpacity.value,
+        sketcher_darkMode: String(darkModeEnabled),
+        sketcher_soundEnabled: String(soundEnabled),
+        sketcher_soundVolume: String(soundVolume)
+    };
+    if (myPlayerName) settings.sketcher_playerName = myPlayerName;
+    return settings;
+}
+
+// Only what changed here: another tab may have saved other settings since we loaded ours
 function savePersistentSettings() {
+    const settings = persistentSettings();
     try {
-        if (myPlayerName) {
-            localStorage.setItem('sketcher_playerName', myPlayerName);
+        for (const [key, value] of Object.entries(settings)) {
+            if (value !== savedSettings[key]) localStorage.setItem(key, value);
         }
-        localStorage.setItem('sketcher_avatar', JSON.stringify(myAvatar));
-        localStorage.setItem('sketcher_recentColors', JSON.stringify(recentColors));
-        localStorage.setItem('sketcher_brushSize', brushSize.value);
-        if (brushOpacity) {
-            localStorage.setItem('sketcher_brushOpacity', brushOpacity.value);
-        }
-        localStorage.setItem('sketcher_darkMode', darkModeEnabled.toString());
-        localStorage.setItem('sketcher_soundEnabled', soundEnabled.toString());
-        localStorage.setItem('sketcher_soundVolume', soundVolume.toString());
     } catch (e) {
         console.warn('Failed to save persistent settings:', e);
     }
+    savedSettings = settings;
 }
 
 // Load settings on page load
 loadPersistentSettings();
+savedSettings = persistentSettings();
 
 // Initialize sounds
 initSounds();
@@ -464,7 +488,7 @@ function readPlayerName() {
     }
     hideWelcomeError();
     myPlayerName = name;
-    sessionStorage.setItem('playerName', name);
+    session.set('playerName', name);
     savePersistentSettings();
     return name;
 }
@@ -529,10 +553,10 @@ lobbyIdInput.addEventListener('keydown', (e) => {
 function openInvite() {
     const invited = cleanLobbyCode(new URLSearchParams(location.search).get('lobby') || '');
     if (!invited) return;
-    if (invited !== sessionStorage.getItem('lobbyId')) {
+    if (invited !== session.get('lobbyId')) {
         // The link beats a game this tab was in before
-        sessionStorage.removeItem('lobbyId');
-        sessionStorage.removeItem('rejoinToken');
+        session.remove('lobbyId');
+        session.remove('rejoinToken');
     }
     lobbyIdInput.value = invited;
     joinLobbyForm.classList.remove('hidden');
@@ -847,6 +871,7 @@ clearCanvasBtn.addEventListener('click', () => {
     }
     const last = drawingHistory[drawingHistory.length - 1];
     if (!last || last.type === 'clear') return; // Already blank
+    if (roomOnSheet() === 0) drawingHistory = []; // As on the server: a full sheet has no room for an undo
     const clearData = { type: 'clear', strokeId: nextStrokeId++ };
     addOwnActions([clearData]);
     socket.emit('draw', clearData);
@@ -1361,8 +1386,8 @@ function applySettingsFromServer(settings) {
     
     // Update custom words info
     if (settings.customWordsCount !== undefined && customWordsInput) {
-        if (settings.customWordsCount > 0 && !isHost) {
-            customWordsInput.placeholder = `Host has ${settings.customWordsCount} custom word(s)`;
+        if (!isHost) {
+            customWordsInput.placeholder = settings.customWordsCount > 0 ? `Host has ${settings.customWordsCount} custom word(s)` : CUSTOM_WORDS_PLACEHOLDER;
         }
     }
     if (useCustomWordsOnly && settings.useCustomWordsOnly !== undefined) {
@@ -1402,6 +1427,22 @@ if (unifiedInput) {
             sendUnifiedMessage();
         }
     });
+}
+
+// A guess that was nearly right goes back in the box to be corrected, unless we are typing the next one
+let returnedGuess = null;
+
+function returnGuess(text) {
+    if (unifiedInput.value) return false;
+    unifiedInput.value = text;
+    returnedGuess = text;
+    return true;
+}
+
+// It is no use in the next turn. What we typed ourselves stays.
+function dropReturnedGuess() {
+    if (returnedGuess !== null && unifiedInput.value === returnedGuess) unifiedInput.value = '';
+    returnedGuess = null;
 }
 
 function sendUnifiedMessage() {
@@ -1570,7 +1611,7 @@ speedBtns.forEach(btn => {
     });
 });
 
-const REPLAY_STEP_LENGTH = 8; // Canvas pixels
+const REPLAY_MS = 5000; // At most, at normal speed: the break between turns is short
 
 function playReplay(replayData) {
     if (!replayCtx || isReplayPlaying) return;
@@ -1580,28 +1621,22 @@ function playReplay(replayData) {
     playReplayBtn.textContent = '⏸️ Playing...';
     
     // Replay at full size and scale the picture down, so fills behave as they did in the game
-    const replayBoard = createBoard(document.createElement('canvas'), 1);
-    let index = 0;
-    const baseSpeed = 40; // Base delay between actions in ms
+    const replayBoard = createBoard(document.createElement('canvas'), CANVAS_SCALE);
+    const length = Math.min(REPLAY_MS, 800 + replayData.length * 40);
+    let elapsed = 0; // Of that, so that the speed can change on the way
+    let lastStepAt = performance.now();
+    let painted = 0;
     
     function replayStep() {
-        if (index >= replayData.length) {
-            stopReplay();
-            return;
-        }
-        // A curve is many short segments: take them together, or fast strokes would play slowly
-        const step = [];
-        let length = 0;
-        do {
-            const action = replayData[index++];
-            step.push(action);
-            length += action.type === 'line' ? Math.hypot(action.x2 - action.x1, action.y2 - action.y1) : Infinity;
-        } while (length < REPLAY_STEP_LENGTH && index < replayData.length &&
-            replayData[index].type === 'line' && replayData[index].strokeId === step[0].strokeId);
-        replayBoard.apply(step);
+        const now = performance.now();
+        elapsed += (now - lastStepAt) * replaySpeed;
+        lastStepAt = now;
+        const due = Math.min(replayData.length, Math.ceil(replayData.length * elapsed / length));
+        if (due > painted) replayBoard.apply(replayData.slice(painted, due));
+        painted = Math.max(painted, due);
         replayCtx.drawImage(replayBoard.canvas, 0, 0, replayCanvas.width, replayCanvas.height);
-        // Apply speed multiplier (higher speed = shorter delay)
-        replayTimer = setTimeout(replayStep, baseSpeed / replaySpeed);
+        if (painted === replayData.length) stopReplay();
+        else replayTimer = setTimeout(replayStep, 33);
     }
     
     replayCtx.clearRect(0, 0, replayCanvas.width, replayCanvas.height);
@@ -1820,6 +1855,7 @@ function addRecentColor(color) {
     }
     
     updateRecentColorsDisplay();
+    savePersistentSettings();
 }
 
 function updateRecentColorsDisplay() {
@@ -2104,6 +2140,17 @@ function rgbToHex(r, g, b) {
     return '#' + [r, g, b].map(x => x.toString(16).padStart(2, '0')).join('');
 }
 
+// How many actions the server takes for one drawing: MAX_DRAWING_ACTIONS there, less in Telephone.
+// Beyond that only we would see what we draw.
+const MAX_DRAWING_ACTIONS = 50000;
+let sheetLimit = MAX_DRAWING_ACTIONS;
+const roomOnSheet = () => Math.max(0, sheetLimit - drawingHistory.length);
+
+function sayItIsFull() {
+    shake(wordBox);
+    addGameMessage(pen ? 'This drawing is full! Undo something to go on' : 'Your drawing is full! Undo something or clear it to go on', 'warning');
+}
+
 // Record actions and paint them
 function addActions(actions) {
     for (const action of actions) recordAction(action);
@@ -2376,6 +2423,10 @@ function startDrawing(e) {
         pickColorFromCanvas(pixelX, pixelY);
         return;
     }
+    if (roomOnSheet() === 0) {
+        sayItIsFull();
+        return;
+    }
     
     if (currentTool === 'fill') {
         const fillData = { type: 'fill', strokeId: nextStrokeId++, x: pixelX, y: pixelY, color: inkColor() };
@@ -2389,6 +2440,7 @@ function startDrawing(e) {
     const isErasing = currentTool === 'eraser';
     activeStroke = {
         id: nextStrokeId++,
+        pointerId: e.pointerId, // A palm or a second pointer must not pull the line along
         tool: currentTool,
         shape: currentShape,
         color: isErasing ? '#FFFFFF' : inkColor(),
@@ -2413,8 +2465,9 @@ const strokeSegment = ({ id, color, size, opacity }, from, to) =>
     ({ type: 'line', strokeId: id, x1: from.x, y1: from.y, x2: to.x, y2: to.y, color, size, opacity });
 
 function addStrokeSegments(points) {
-    const segments = points.map((point, i) => strokeSegment(activeStroke, i ? points[i - 1] : activeStroke, point));
+    const segments = points.map((point, i) => strokeSegment(activeStroke, i ? points[i - 1] : activeStroke, point)).slice(0, roomOnSheet());
     ({ x: activeStroke.x, y: activeStroke.y } = points[points.length - 1]);
+    if (segments.length === 0) return;
     
     // Draw locally immediately for responsiveness
     addOwnActions(segments);
@@ -2447,6 +2500,11 @@ function bendStroke(x, y) {
     activeStroke.tipX = x;
     activeStroke.tipY = y;
     addStrokeSegments(points);
+    if (roomOnSheet() === 0) {
+        finishStroke();
+        sayItIsFull();
+        return;
+    }
     
     // Until the next step, only we see the last bit up to the pointer. On a see-through stroke it
     // would show as a darker patch.
@@ -2483,7 +2541,7 @@ function pickColorFromCanvas(x, y) {
 }
 
 function draw(e) {
-    if (!activeStroke || !e.isPrimary) return;
+    if (!activeStroke || e.pointerId !== activeStroke.pointerId) return;
     
     const { x, y } = getCanvasCoordinates(e);
     if (activeStroke.tool === 'shape') {
@@ -2521,7 +2579,7 @@ function flushStrokeBatch() {
 }
 
 function stopDrawing(e) {
-    if (activeStroke && e.isPrimary) finishStroke();
+    if (activeStroke && e.pointerId === activeStroke.pointerId) finishStroke();
 }
 
 // Commit the stroke or shape in progress, if any
@@ -2534,7 +2592,7 @@ function finishStroke() {
         if (shapeData.x1 !== shapeData.x2 || shapeData.y1 !== shapeData.y2) {
             addOwnActions([shapeData]);
             socket.emit('draw', shapeData);
-            addRecentColor(shapeData.color);
+            if (!isInkFixed()) addRecentColor(shapeData.color);
         }
     } else {
         // The last half step, up to where the pointer is
@@ -2825,6 +2883,24 @@ function updateBreakControls() {
     newRoundBtn.textContent = nextTurn.next === 'end' ? 'Show final scores' : 'Start now';
 }
 
+// What we had typed in the panel below the drawing when the connection dropped, for when it is back.
+// The panel is shared: turn and kind say what it was for.
+let unsentText = null; // { turn, kind, text }
+let currentTurn = ''; // "round/turn"
+
+const typingKind = () => (['drafting', 'writing'].includes(Bluff.phase()) ? 'title' : Impostor.phase() === 'lastguess' ? 'guess' : null);
+
+function keepUnsentText() {
+    const { value, disabled } = document.getElementById('titleInput');
+    if (typingKind() && value.trim() && !disabled) unsentText = { turn: currentTurn, kind: typingKind(), text: value };
+}
+
+function restoreUnsentText() {
+    const input = document.getElementById('titleInput');
+    if (unsentText && unsentText.turn === currentTurn && unsentText.kind === typingKind() && !input.disabled) input.value = unsentText.text;
+    unsentText = null;
+}
+
 // Forget everything that belongs to the round that just ended
 function resetRoundState() {
     // Drop an unfinished stroke: the server no longer accepts it
@@ -2848,6 +2924,7 @@ function resetRoundState() {
     hasGuessedCorrectly = false;
     isChoosing = false;
     if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
+    sheetLimit = MAX_DRAWING_ACTIONS;
     stopTimer();
     stopReplay();
     stopNextTurn();
@@ -2875,7 +2952,13 @@ let timerDeadline = 0;
 let displayedSeconds = null;
 let isChoosing = false; // The clock is counting down the choice of a word, not the drawing
 
+let isResyncing = false; // Going over the state of the server while everything is running
+
 function startTimer(seconds) {
+    if (isResyncing && timerInterval) {
+        syncTimer(seconds); // The same clock: the ring around it stays where it is
+        return;
+    }
     clearInterval(timerInterval);
     displayedSeconds = null;
     timerDisplay.dataset.full = seconds; // For the ring around it: see ui-fx.js
@@ -2909,7 +2992,7 @@ function updateTimerDisplay() {
         playSound('timerWarning');
     }
     if (!isChoosing) Sabotage.setTimeLeft(seconds);
-    if (seconds === 0) Telephone.handIn();
+    if (seconds === 0) for (const mode of [Telephone, Bluff, Impostor]) mode.handIn();
     if (!titleFlashInterval) updateTitle();
 }
 
@@ -3045,13 +3128,13 @@ function markArtists() {
 
 // Session data for rejoining after a refresh or connection loss
 function saveSession(data) {
-    sessionStorage.setItem('lobbyId', data.lobbyId);
-    sessionStorage.setItem('rejoinToken', data.rejoinToken);
+    session.set('lobbyId', data.lobbyId);
+    session.set('rejoinToken', data.rejoinToken);
 }
 
 function leaveToWelcomeScreen() {
-    sessionStorage.removeItem('lobbyId');
-    sessionStorage.removeItem('rejoinToken');
+    session.remove('lobbyId');
+    session.remove('rejoinToken');
     currentLobbyId = null;
     isHost = false;
     if (confirmDialog.open) confirmDialog.close('');
@@ -3068,14 +3151,14 @@ socket.on('connect', () => {
     startPingInterval();
     
     // Try to rejoin if we have session data
-    const savedLobbyId = sessionStorage.getItem('lobbyId');
+    const savedLobbyId = session.get('lobbyId');
     if (savedLobbyId) {
         socket.emit('rejoinLobby', {
             lobbyId: savedLobbyId,
-            playerName: sessionStorage.getItem('playerName'),
+            playerName: session.get('playerName'),
             clientId,
             avatar: myAvatar, // Used if we have to join again as a new player
-            rejoinToken: sessionStorage.getItem('rejoinToken')
+            rejoinToken: session.get('rejoinToken')
         });
     }
 });
@@ -3234,7 +3317,7 @@ function enterLobby(data) {
 socket.on('playerJoined', (data) => {
     if (data.progress) {
         showProgress(data.progress);
-        addGameMessage(data.playerId === myPlayerId ? (isTelephone() ? "You're in time for the show!" : hasImpostor() ? "You're in from the next drawing!" : "You're in! You get a turn to draw as well") : `${data.playerName} joined the game`, 'info');
+        addGameMessage(data.playerId === myPlayerId ? (data.isBack ? 'Welcome back! You carry on where you were' : isTelephone() ? "You're in time for the show!" : hasImpostor() ? "You're in from the next drawing!" : "You're in! You get a turn to draw as well") : `${data.playerName} joined the game`, 'info');
     }
     if (data.playerId !== myPlayerId) playSound('joined');
     setPlayers(data.players);
@@ -3256,6 +3339,7 @@ function showWordPackInfo(difficulties, categories) {
 
 // "Round 1 of 2" and "Turn 3 of 5"
 function showProgress({ currentRound, totalRounds, turn, turnsInRound }) {
+    currentTurn = `${currentRound}/${turn}`;
     if (isTelephone()) return; // See showPassTask()
     const round = document.createElement('span');
     if (hasImpostor()) {
@@ -3294,6 +3378,7 @@ function showGuessedTopic(topic) {
 }
 
 socket.on('roundStarted', (data) => {
+    dropReturnedGuess();
     resetRoundState();
     isSketcher = data.players.some(p => p.id === myPlayerId && p.isArtist);
     
@@ -3409,7 +3494,6 @@ function setChaos(rule) {
 // comes after the drawing. role: { isImpostor, word, category, color, maxSize }, or null
 const hasImpostor = () => currentMode !== null && Boolean(currentMode.impostor);
 const FULL_BRUSH = Number(brushSize.max);
-let ownBrushSize = null; // What it was before a role limited it
 
 function setRole(newRole) {
     role = newRole;
@@ -3472,6 +3556,7 @@ function showPassTask(data) {
     setPlayers(data.players);
     showPassProgress(`Step ${data.step + 1} of ${data.steps}`);
     isSketcher = data.kind === 'draw';
+    sheetLimit = data.maxActions || MAX_DRAWING_ACTIONS;
     if (isSketcher) setDrawing(data.sheet);
     else setDrawing(data.kind === 'describe' ? Gallery.unpack(data.prompt.data) : []);
     drawingTools.classList.toggle('hidden', !isSketcher);
@@ -3480,6 +3565,15 @@ function showPassTask(data) {
     startTimer(data.secondsLeft);
     showScreen(gameScreen);
     if (hasKeyboard && !document.querySelector('dialog[open]')) Telephone.focus();
+}
+
+// The same step as before: our own text and canvas are ahead of the server's
+function refreshPassTask(data) {
+    Telephone.refresh(data);
+    setPlayers(data.players);
+    isSketcher = data.kind === 'draw';
+    renderPassTask();
+    startTimer(data.secondsLeft);
 }
 
 function showPassProgress(text) {
@@ -3772,6 +3866,7 @@ socket.on('correctGuess', (data) => {
 });
 
 socket.on('roundEnded', (data) => {
+    dropReturnedGuess();
     resetRoundState();
     playSound('roundEnd');
     
@@ -3818,7 +3913,7 @@ function showScoreRows(list, players, allPlayers) {
 }
 
 function showFinishedDrawing() {
-    const finished = createBoard(document.createElement('canvas'), 1);
+    const finished = createBoard(document.createElement('canvas'), CANVAS_SCALE); // Fills depend on the size
     finished.apply(lastReplayData);
     replayCtx.drawImage(finished.canvas, 0, 0, replayCanvas.width, replayCanvas.height);
     playReplayBtn.disabled = lastReplayData.length === 0;
@@ -3831,6 +3926,8 @@ function scoreRank(scores, player) {
 }
 
 function showGameEndScreen(scores, topic) {
+    isBetweenTurns = false; // A new game needs more players than going on with this one
+    updateStartState();
     [podiumFirst, podiumSecond, podiumThird].forEach((place, i) => {
         if (!place) return;
         place.innerHTML = ''; // A smaller game leaves places empty
@@ -3885,6 +3982,7 @@ socket.on('error', (data) => {
 });
 
 socket.on('disconnect', (reason) => {
+    keepUnsentText();
     resetRoundState(); // Rebuilt from the server's state on rejoin
     stopPingInterval();
     updateLagIndicator('disconnected');
@@ -3907,7 +4005,7 @@ socket.on('rejoinSuccess', (data) => {
     saveSession(data);
     currentLobbyId = data.lobbyId;
     isHost = data.isHost;
-    myPlayerName = sessionStorage.getItem('playerName');
+    myPlayerName = session.get('playerName') || myPlayerName;
     lobbyIdDisplay.textContent = currentLobbyId;
     setDoodles(data.doodles);
     if (data.avatarReset) showAvatarReset(data.avatarReset);
@@ -3918,6 +4016,7 @@ socket.on('rejoinSuccess', (data) => {
     if (data.customWords !== undefined) showCustomWords(data.customWords);
     
     enterLobby(data);
+    restoreUnsentText();
     
     addGameMessage('Successfully reconnected to the game!', 'info');
 });
@@ -3934,7 +4033,9 @@ function applyRoundState(data) {
     setChaos(data.chaos || null);
     
     if (data.passTask) {
-        showPassTask(data.passTask);
+        const { step, kind } = Telephone.task() || {};
+        if (step === data.passTask.step && kind === data.passTask.kind) refreshPassTask(data.passTask);
+        else showPassTask(data.passTask);
         return;
     }
     if (data.passShow) {
@@ -4056,7 +4157,7 @@ socket.on('hintUpdate', (data) => {
 
 socket.on('rateLimited', (data) => {
     // The guess was not accepted: put it back unless the player is already typing the next one
-    if (unifiedInput && !unifiedInput.value) unifiedInput.value = data.guess;
+    returnGuess(data.guess);
     addGameMessage(data.message, 'warning');
 });
 
@@ -4160,7 +4261,12 @@ socket.on('playerReconnected', (data) => {
 // Fault tolerance: Handle full game state resync
 socket.on('gameStateResync', (data) => {
     if (data.gameState !== 'choosing' && data.gameState !== 'drawing' && !data.titles && !data.impostor && !data.passTask && !data.passShow) return;
-    applyRoundState(data);
+    isResyncing = true;
+    try {
+        applyRoundState(data);
+    } finally {
+        isResyncing = false;
+    }
     addGameMessage('Game state synced with server', 'info');
 });
 
@@ -4169,10 +4275,7 @@ socket.on('closeGuess', (data) => {
     playSound('reaction');
     addSystemChatMessage(`🔥 "${data.guess}" is very close!`, 'close-guess');
     shake(unifiedInput);
-    if (!unifiedInput.value) {
-        unifiedInput.value = data.guess;
-        if (document.activeElement === unifiedInput) unifiedInput.select();
-    }
+    if (returnGuess(data.guess) && document.activeElement === unifiedInput) unifiedInput.select();
 });
 
 // One word of a mash-up, a typo of one, or part of a phrase like "Duck in Boots". Only we are told; the guess goes back in the box so the
@@ -4181,7 +4284,7 @@ socket.on('partialGuess', (data) => {
     playSound('reaction');
     addSystemChatMessage(data.isPhrase ? `🧩 "${data.guess}": You've got part of it! There's more to the picture.`
         : data.isExact ? `🧩 "${data.guess}": You've got one of the words!` : `🧩 "${data.guess}" is close to one of the words!`, 'close-guess');
-    if (!unifiedInput.value) unifiedInput.value = data.isExact || data.isPhrase ? `${data.guess} ` : data.guess;
+    returnGuess(data.isExact || data.isPhrase ? `${data.guess} ` : data.guess);
 });
 
 // Emoji reaction handling

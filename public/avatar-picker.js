@@ -131,6 +131,7 @@
     }
     $('doodleUndoBtn').addEventListener('click', undoDoodle);
     $('doodleClearBtn').addEventListener('click', () => {
+        if (pointer !== null) return; // In the middle of a stroke
         undoSteps.push(strokes);
         strokes = [];
         showPad();

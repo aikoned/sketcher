@@ -28,16 +28,28 @@ function levenshteinDistance(str1, str2) {
 // Guess matching. Case, accents, spaces, punctuation and the words a/an/the never matter.
 const ARTICLES = new Set(['a', 'an', 'the']);
 
+// The invisible parts of emoji: which style to draw them in, keycaps, and what joins several into one
+const EMOJI_PARTS = /[\uFE0E\uFE0F\u20E3\u200D]/g;
+
 function guessWords(text) {
-    const plain = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC').toLowerCase();
+    const plain = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(EMOJI_PARTS, '').normalize('NFC').toLowerCase();
     return plain.split(/[\s\p{P}\p{S}]+/u).filter(Boolean);
 }
+
+// The emoji and other symbols of a text, in any skin tone and wherever the spaces are
+const symbolsOf = text => text.replace(EMOJI_PARTS, '').replace(/\p{Emoji_Modifier}/gu, '').replace(/[\s\p{P}\p{L}\p{M}\p{N}]+/gu, '');
 
 function normalizeAnswer(text) {
     const words = guessWords(text);
     // Fall back for text that is nothing but articles or symbols
-    return words.filter(w => !ARTICLES.has(w)).join('') || words.join('') || text.toLowerCase().trim();
+    return words.filter(w => !ARTICLES.has(w)).join('') || words.join('') || symbolsOf(text) || text.toLowerCase().trim();
 }
+
+// Whether a text has one of the answers in it that consist of symbols only, such as an emoji
+const hasSymbolAnswer = (text, accepted) => {
+    const symbols = symbolsOf(text);
+    return symbols !== '' && accepted.some(answer => guessWords(answer).length === 0 && symbols.includes(answer));
+};
 
 const aliasesOf = topic => (Object.hasOwn(wordAliases, topic) ? wordAliases[topic] : []);
 
@@ -188,7 +200,7 @@ function isGuessTooClose(guess, accepted) {
 // Check if a wrong guess spells out the whole answer, e.g. "is it a cat"
 function containsAnswer(guess, accepted) {
     const words = guessWords(guess);
-    return accepted.some(answer =>
+    return hasSymbolAnswer(guess, accepted) || accepted.some(answer =>
         [words, withoutArticles(words)].some(list => wordRuns(list, answer.length).some(run => run.text === answer)));
 }
 
@@ -199,30 +211,42 @@ const COMMON_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'into', 'out'
 const partsIn = (guess, { partNames }) => partNames.filter(names => containsAnswer(guess, names)).length;
 
 // Mask the answer in chat sent by someone who already knows it. Whole tokens are masked so
-// the surrounding letters don't give the word away.
-function maskAnswer(message, answer) {
+// the surrounding letters don't give the word away. hidesLength: nor do the number and the length of
+// the words, where the others don't know those
+function maskAnswer(message, answer, hidesLength = false) {
     const accepted = [...answer.accepted, ...answer.partNames.flat()];
-    const plain = (message.match(/\S+/g) || []).map(token => guessWords(token).join(''));
+    const tokens = message.match(/\S+/g) || [];
+    const plain = tokens.map(token => guessWords(token).join(''));
     
-    const leaks = plain.map(text => answer.plainWords.some(w => text.includes(w)) || answer.plainKeys.has(keyOf(text)));
+    const leaks = plain.map((text, i) => answer.plainWords.some(w => text.includes(w)) || answer.plainKeys.has(keyOf(text)) ||
+        hasSymbolAnswer(tokens[i], accepted));
     // Runs of tokens that make up the answer, with or without articles in between
     for (const skipArticles of [false, true]) {
         const kept = plain.map((text, index) => ({ text, index }))
             .filter(({ text }) => text && !(skipArticles && ARTICLES.has(text)));
         for (const run of wordRuns(kept.map(k => k.text), Math.max(...accepted.map(a => a.length)))) {
             if (!accepted.includes(run.text)) continue;
-            for (let i = run.start; i <= run.end; i++) leaks[kept[i].index] = true;
+            if (hidesLength) leaks.fill(true, kept[run.start].index, kept[run.end].index + 1); // Articles too
+            else for (let i = run.start; i <= run.end; i++) leaks[kept[i].index] = true;
         }
+    }
+    if (hidesLength) {
+        const shown = tokens.map((token, i) => (leaks[i] ? null : token)).filter((token, i, all) => token !== null || all[i - 1] !== null);
+        const text = shown.map(token => token ?? HIDDEN_WORDS).join(' ');
+        return isSpelledOut(shown.filter(token => token !== null).join(' '), accepted) ? HIDDEN_WORDS : text;
     }
     let index = 0;
     const masked = message.replace(/\S+/g, token => (leaks[index++] ? '#'.repeat(token.length) : token));
     
-    // Spelled out across tokens ("c a t", "c.a.t"): mask everything
-    const rest = guessWords(masked).join('');
-    if (accepted.some(a => a.length >= MIN_WORD_LENGTH_FOR_CENSORING && rest.includes(a))) {
-        return masked.replace(/\S/g, '#');
-    }
-    return masked;
+    return isSpelledOut(masked, accepted) ? masked.replace(/\S/g, '#') : masked;
+}
+
+const HIDDEN_WORDS = '###';
+
+// Across tokens ("c a t", "c.a.t"): then everything has to be masked
+function isSpelledOut(text, accepted) {
+    const rest = guessWords(text).join('');
+    return hasSymbolAnswer(text, accepted) || accepted.some(a => a.length >= MIN_WORD_LENGTH_FOR_CENSORING && rest.includes(a));
 }
 
 module.exports = {
