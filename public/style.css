@@ -418,7 +418,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.2, .9); }
 #lobbyIdInput { min-width: 0; font: 400 1.5rem/1 var(--display); letter-spacing: .12em; text-transform: uppercase; }
 input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
 #lobbyIdInput::placeholder { color: var(--muted); opacity: .6; }
-.form-error {
+.form-error { scroll-margin: 24px;
     margin-top: 20px;
     padding: 9px 16px 6px;
     font-weight: 700;
@@ -460,7 +460,9 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
 .btn-copy {
     width: 48px;
     height: 48px;
-    font-size: 1.3rem;
+    display: grid;
+    place-items: center;
+    color: var(--ink);
     background: #fff;
     border: var(--stroke) solid var(--line);
     border-radius: 14px;
@@ -494,8 +496,8 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
 /* game.js labels this with a cross; the word is quieter and clearer */
 .kick-btn {
     flex: none;
-    min-width: 36px;
-    height: 36px;
+    min-width: 44px;
+    height: 44px;
     margin-left: auto;
     padding: 2px 10px 0;
     font-size: 0;
@@ -516,7 +518,7 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
 .setting-group > label, .setting-label { display: block; margin-bottom: 5px; font-weight: 700; }
 
 .stepper { display: flex; }
-.stepper input { min-width: 0; border-radius: 0; border-inline-width: 0; text-align: center; font-weight: 800; font-size: 1.15rem; -moz-appearance: textfield; appearance: textfield; }
+.stepper input { min-width: 0; padding-inline: 2px; border-radius: 0; border-inline-width: 0; text-align: center; font-weight: 800; font-size: 1.15rem; -moz-appearance: textfield; appearance: textfield; }
 .stepper input::-webkit-inner-spin-button { display: none; }
 .step-btn {
     flex: none;
@@ -579,7 +581,7 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
 .mode-card:has(:checked) { color: var(--ink); background: var(--yellow); box-shadow: 0 4px 0 var(--line); transform: translateY(-3px); }
 .mode-card:has(:checked) small { color: var(--ink); }
 .mode-card:has(:disabled) { cursor: default; }
-.mode-card:has(:disabled:not(:checked)) { opacity: .55; }
+.mode-card:has(:disabled:not(:checked)) { border-style: dashed; }
 .mode-card:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
 @media (hover: hover) { .mode-card:not(:has(:checked, :disabled)):hover { transform: translateY(-4px) rotate(-1deg); } }
 
@@ -610,7 +612,7 @@ input[aria-invalid="true"] { box-shadow: inset 0 0 0 3px var(--tomato); }
 .toggle-btn.active { color: var(--ink); background: var(--lime); box-shadow: 0 3px 0 var(--line); transform: translateY(-2px); }
 .toggle-btn.active::before { content: "✓ "; }
 .toggle-btn:active:not(:disabled) { transform: scale(1.08, .86); transition-duration: .06s; }
-.toggle-btn:disabled:not(.active) { opacity: .55; }
+.toggle-btn:disabled:not(.active) { color: var(--muted); border-style: dashed; }
 
 .custom-words-section { margin-top: 18px; }
 textarea { display: block; resize: vertical; min-height: 78px; }
@@ -1209,6 +1211,11 @@ button.title-pick:not([aria-disabled="true"]):active { transform: translateY(4px
 .chat-message.close-guess { font-weight: 700; color: var(--ink); background: var(--yellow); border-radius: 13px; }
 .mute-btn { margin-left: 2px; padding: 2px 5px; font-size: .75rem; border-radius: 6px; opacity: .55; }
 .mute-btn:hover, .mute-btn:focus-visible { opacity: 1; background: var(--paper); }
+.unmute-btn { flex: none; display: grid; place-items: center; width: 44px; height: 44px; color: var(--text); border-radius: 10px; }
+.unmute-btn .icon { width: 26px; height: 26px; }
+#playersListItems .unmute-btn { margin-left: auto; }
+#playersListItems .unmute-btn ~ button { margin-left: 0; }
+#playersScoresList .unmute-btn { width: 32px; height: 32px; }
 .new-messages-pill {
     position: absolute;
     left: 50%;
@@ -1456,6 +1463,11 @@ body > .toast, #app > .toast { position: fixed; left: 50%; bottom: calc(24px + e
 .help-dialog h2 { font-size: 2rem; }
 .help-dialog p { margin-top: 2px; color: var(--muted); }
 .how-to { display: grid; gap: 5px; margin: 12px 0 20px; padding-left: 20px; list-style: disc; font-weight: 600; }
+.help-dialog h2:focus { outline: none; } /* Focused when it opens, to start at the top */
+.how-modes { display: grid; gap: 8px; margin: 8px 0 20px; }
+.how-modes > div { padding: 8px 13px 6px; background: var(--paper-2); border-radius: 14px 12px 15px 11px; }
+.how-modes dt { font: 400 1.1rem/1.15 var(--display); }
+.how-modes dd { margin: 0; font-weight: 600; line-height: 1.3; }
 .shortcut-list { display: grid; grid-template-columns: 1fr 1fr; column-gap: 26px; margin: 8px 0 20px; }
 @media (hover: none) { .shortcuts { display: none; } }
 .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; margin-top: 22px; padding-bottom: 4px; }
@@ -1662,6 +1674,11 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 
 /* Landscape phones: a single row of tools, or the canvas has no height left */
 @media (max-height: 480px) and (orientation: landscape) {
+    /* The doodle pad beside its tools */
+    #doodlePicker:not(.hidden) { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 20px; align-items: center; }
+    .doodle-pad { grid-row: 1 / 5; width: min(230px, 100dvh - 130px); margin-top: 6px; }
+    #doodlePicker .doodle-colors, #doodlePicker .doodle-tools { margin-top: 4px; }
+    #doodlePicker .avatar-actions { margin-top: 10px; }
     .drawing-tools { padding: 5px 8px; gap: 8px; }
     .color-presets { grid-template-columns: repeat(12, 24px); gap: 3px; }
     .color-btn { width: 24px; height: 36px; }
@@ -1672,6 +1689,44 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
     .sliders { gap: 0; }
     .slider-row { height: 19px; }
     .slider-row span { display: none; }
+}
+
+/* Phones and upright tablets: the lobby in one column, with its buttons always in reach */
+@media (max-width: 900px) {
+    #lobbyScreen { grid-template: "side" auto "settings" auto "actions" auto / minmax(0, 1fr); gap: 16px; padding: 74px 14px 14px; }
+    .lobby-actions {
+        flex-wrap: wrap;
+        position: sticky;
+        bottom: 12px;
+        z-index: 5;
+        gap: 8px 12px;
+        padding: 10px 12px 14px;
+        background: var(--paper);
+        border: var(--stroke) solid var(--line);
+        border-radius: 18px;
+        box-shadow: var(--drop) var(--drop) 0 var(--line);
+    }
+    .lobby-actions .btn-big { padding-inline: 22px; font-size: 1.3rem; min-height: 52px; }
+    .lobby-actions .leave-btn { padding-inline: 14px; }
+    .lobby-actions .message { flex: 1; font-size: 1rem; color: var(--text); }
+    .start-reason { order: -1; flex: 1 0 100%; font-size: 1rem; color: var(--text); }
+}
+@media (min-width: 600px) and (max-width: 900px) {
+    #playersListItems { grid-template-columns: 1fr 1fr; column-gap: 24px; }
+}
+
+@media (min-width: 901px) and (max-width: 1024px) and (max-height: 900px) {
+    #lobbyScreen { gap: 14px 20px; padding-block: 72px 14px; }
+    .lobby-settings { padding-block: 13px 14px; }
+}
+
+/* Two columns: a long list of players scrolls by itself, so that Start stays on the screen */
+@media (min-width: 901px) {
+    #playersList { max-height: max(230px, 100dvh - 392px); overflow-y: auto; overscroll-behavior: contain; }
+    #playersList:has(li:nth-child(8)) #playersListItems { gap: 3px; margin-top: 8px; }
+    #playersList:has(li:nth-child(8)) li { min-height: 44px; }
+    #playersList:has(li:nth-child(8)) .player-name { font-size: 1.08rem; }
+    #playersList:has(li:nth-child(8)) .fx-face { width: 38px; height: 38px; }
 }
 
 @media (max-width: 760px) {
@@ -1698,24 +1753,7 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
     .avatar-actions .btn, .confirm-actions .btn { flex: 1 1 auto; padding-inline: 14px; }
     #welcomeScreen { padding-top: 70px; }
     .badge-wrap { margin-top: 88px; }
-    #lobbyScreen { grid-template: "side" auto "settings" auto "actions" auto / minmax(0, 1fr); gap: 16px; padding: 74px 14px 14px; }
-    .lobby-actions {
-        flex-wrap: wrap;
-        position: sticky;
-        bottom: 12px;
-        z-index: 5;
-        gap: 8px 12px;
-        padding: 10px 12px 14px;
-        background: var(--paper);
-        border: var(--stroke) solid var(--line);
-        border-radius: 18px;
-        box-shadow: var(--drop) var(--drop) 0 var(--line);
-    }
-    .lobby-actions .btn-big { padding-inline: 22px; font-size: 1.3rem; min-height: 52px; }
-    .lobby-actions .leave-btn { padding-inline: 14px; }
-    .lobby-actions .message { flex: 1; font-size: 1rem; color: var(--text); }
     .shortcut-list { grid-template-columns: 1fr; }
-    .start-reason { order: -1; flex: 1 0 100%; font-size: 1rem; color: var(--text); }
 
     .topic-choices { flex-direction: column; align-items: center; gap: 18px; width: 100%; }
     .topic-choice { width: min(320px, 90%); min-height: 118px; padding: 54px 16px 12px; font-size: 1.8rem; }
@@ -1829,4 +1867,17 @@ kbd { display: inline-block; min-width: 32px; padding: 5px 8px 2px; font: 750 .9
 /* A keyboard covers half of the screen: keep what is needed to write a title */
 @media (max-width: 760px) and (max-height: 560px) and (orientation: portrait) {
     .game-container:has(#titlePanel.is-writing:not(.hidden)) :is(#playersScores, #chatPanel) { display: none; }
+}
+
+/* Voting for a title and the reveal on small screens: up to a dozen titles need the room */
+@media (min-width: 761px) and (max-width: 1024px) and (orientation: portrait) {
+    .game-container:has(#titlePanel:not(.hidden, .is-writing)) .canvas-wrapper { width: min(100cqw - 14px, 30dvh * 4 / 3); }
+}
+@media (max-width: 760px) and (max-height: 700px) and (orientation: portrait) {
+    .game-container:has(#titlePanel:not(.hidden, .is-writing)) #playersScores, #titlePanel:not(.is-writing) .title-note { display: none; }
+    .game-container:has(#titlePanel:not(.hidden, .is-writing)) .canvas-wrapper { width: min(100cqw - 10px, 21dvh * 4 / 3); }
+}
+@media (max-height: 480px) and (orientation: landscape) {
+    .game-container:has(#titlePanel:not(.hidden, .is-writing)) { grid-template: "hud hud hud" auto "players stage titles" minmax(0, 1fr) / 120px minmax(0, 1fr) minmax(0, 1.1fr); }
+    .game-container:has(#titlePanel:not(.hidden, .is-writing)) #chatPanel, #titlePanel:not(.is-writing) .title-note { display: none; }
 }
