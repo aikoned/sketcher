@@ -3,8 +3,8 @@ const express = require('express');
 const http = require('http');
 const socketIo = require('socket.io');
 const path = require('path');
-const { wordPacks, wordAliases, mashupWords } = require('./word-packs');
-const { Album, SHAPE_TYPES } = require('./album');
+const { wordPacks, wordAliases, mashupWords, bluffPrompts } = require('./word-packs');
+const { Album, SHAPE_TYPES, isBlank } = require('./album');
 
 const app = express();
 const server = http.createServer(app);
@@ -64,6 +64,13 @@ const MASHUP_SETTINGS = ['off', 'sometimes', 'always']; // Sometimes = one of th
 const MASHUP_POINTS = 1.5;
 const MIN_MASHUP_WORDS = 3; // Single custom words needed when only those are used
 
+// Bluff
+const TITLE_POINTS = { truth: 100, fooled: 50, artist: 50 }; // Finding the real title; each player a fake fools; the artist, per player who finds it
+const MAX_TITLE_LENGTH = 60;
+const MAX_TITLE_TRIES = 4; // Per turn, accepted or not: each one tells something about the real title
+const MIN_TITLES = 3; // To choose from. The house fills the gaps
+const HOUSE_NAME = 'The house';
+
 const MAX_TIED_WINNERS = 3; // Shown per award
 
 const DIFFICULTIES = ['easy', 'medium', 'hard'];
@@ -81,6 +88,9 @@ const CHOICE_SECONDS = secondsFromEnv('CHOICE_SECONDS', 15); // Then a word is p
 const NEXT_TURN_SECONDS = secondsFromEnv('NEXT_TURN_SECONDS', 10); // Break between turns
 const VOTE_SECONDS = secondsFromEnv('VOTE_SECONDS', 60); // Favourite drawing, after the game
 const SABOTAGE_COOLDOWN_SECONDS = secondsFromEnv('SABOTAGE_COOLDOWN_SECONDS', 5); // After each effect
+const WRITE_SECONDS = secondsFromEnv('WRITE_SECONDS', 30); // Bluff: to make up a title
+const TITLE_VOTE_SECONDS = secondsFromEnv('TITLE_VOTE_SECONDS', 20); // Bluff: to find the real one
+const REVEAL_SECONDS = secondsFromEnv('REVEAL_SECONDS', 11.5); // Bluff: the most a reveal takes
 const PEN_SECONDS = secondsFromEnv('PEN_SECONDS', 10); // Tag Team: how long each partner draws at a time
 const MIN_PEN_SECONDS = Math.min(3, PEN_SECONDS); // No swap that leaves less of the turn than this
 const PEN_GRACE_MS = 1000; // For the last of a stroke to arrive once the pen is called back
@@ -91,8 +101,12 @@ const PAIRING_ATTEMPTS = 300; // Random ways to pair players up, of which the be
 //   minPlayers   needed to start a game
 //   minToContinue  the game ends when fewer are left
 //   artists      how many draw together in a turn. Two swap the pen: see "Artists and the pen"
-//   settings     the lobby settings that apply: keys of lobbySettings(), plus 'words' for the word
-//                packs and custom words. The lobby hides the others and applies() turns them off.
+//   titles       nobody guesses. After the drawing the others make up titles for it and vote for the
+//                one they think is real: see "Titles". Topics come from a list of their own
+//   afterDrawing  seconds a turn goes on after the drawing, for the lobby's estimate
+//   settings     the lobby settings that apply: keys of lobbySettings(), plus 'packs' for the word
+//                packs and 'words' for custom words. The lobby hides the others and applies() turns
+//                them off.
 const GAME_MODES = {
     classic: {
         name: 'Classic',
@@ -100,7 +114,7 @@ const GAME_MODES = {
         minPlayers: 2,
         minToContinue: 2,
         artists: 1,
-        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'words']
+        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'packs', 'words']
     },
     tagteam: {
         name: 'Tag Team',
@@ -108,12 +122,22 @@ const GAME_MODES = {
         minPlayers: 4,
         minToContinue: 3,
         artists: 2,
-        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'words']
+        settings: ['rounds', 'drawTime', 'maxHints', 'throwStuff', 'mashups', 'sabotage', 'packs', 'words']
+    },
+    bluff: {
+        name: 'Bluff',
+        blurb: 'Make up fake titles, then spot the real one',
+        minPlayers: 4,
+        minToContinue: 3,
+        artists: 1,
+        titles: true,
+        afterDrawing: Math.round(WRITE_SECONDS + TITLE_VOTE_SECONDS + REVEAL_SECONDS),
+        settings: ['rounds', 'drawTime', 'throwStuff', 'words']
     }
 };
 if (process.env.TEST_MODE) {
     // For the tests only: Classic rules with other requirements
-    GAME_MODES.test = { name: 'Test mode', blurb: 'Not for players', minPlayers: 3, minToContinue: 2, artists: 1, settings: ['rounds', 'drawTime', 'words'] };
+    GAME_MODES.test = { name: 'Test mode', blurb: 'Not for players', minPlayers: 3, minToContinue: 2, artists: 1, settings: ['rounds', 'drawTime', 'packs', 'words'] };
 }
 const DEFAULT_MODE = 'classic';
 const publicModes = Object.entries(GAME_MODES).map(([id, mode]) => ({ id, ...mode }));
@@ -265,6 +289,7 @@ function shuffle(items) {
 
 function wordPool(lobby) {
     if (lobby.useCustomWordsOnly) return lobby.customWords;
+    if (modeOf(lobby).titles) return [...bluffPrompts, ...lobby.customWords];
     const packWords = lobby.selectedCategories.flatMap(category =>
         lobby.selectedDifficulties.flatMap(difficulty => wordPacks[category][difficulty]));
     return [...packWords, ...lobby.customWords];
@@ -334,7 +359,7 @@ function createLobby(lobbyId, hostId) {
         returningHostId: null, // Host who dropped and gets the role back if they reconnect in time
         players: new Map(),
         doodleCount: 0, // Numbers the doodle avatars
-        gameState: 'waiting', // waiting, choosing, drawing, finished
+        gameState: 'waiting', // waiting, choosing, drawing, (writing, voting, reveal,) finished
         gameActive: false, // True from the first turn until the game ends or returns to the lobby
         // Who draws this turn (or drew the last one), as player objects: those survive a rejoin, and
         // leaving. Ask isArtist() and hasPen() rather than looking here.
@@ -352,6 +377,8 @@ function createLobby(lobbyId, hostId) {
         undoneActions: [], // Groups of actions the sketcher can redo, latest last
         guesses: [],
         turnStartTime: null,
+        titleRound: null, // The titles of this turn, in modes that have them: see startWriting()
+        phaseDeadline: 0, // When writing, voting or the reveal is over
         lastTurnEnd: null, // Last roundEnded payload, for players who rejoin between rounds
         // Sabotage
         sabotageActive: null, // { kind, playerName, artistName, color, endsAt }
@@ -369,6 +396,9 @@ function createLobby(lobbyId, hostId) {
         nearMissesSeen: new Set(), // This turn: the same typo counts once
         wrongGuesses: new Map(), // Player -> their funniest { guess, word, score }
         wrongGuessCount: 0, // This turn
+        bluffs: new Map(), // Player -> how many players their titles fooled
+        truths: new Map(), // Player -> how many real titles they found
+        gullible: new Map(), // Player -> how often they were fooled
         // Game settings
         mode: DEFAULT_MODE,
         totalRounds: DEFAULT_ROUNDS, // In one round every player draws once
@@ -389,6 +419,7 @@ function createLobby(lobbyId, hostId) {
         mashupSetting: 'off',
         sabotage: false, // Whether a correct guess earns a sabotage card
         customWords: [], // Custom words added by host
+        customWordsBy: null, // The player who added them
         useCustomWordsOnly: false, // Whether to use only custom words
         // Word pack settings
         selectedDifficulties: DEFAULT_DIFFICULTIES,
@@ -481,8 +512,9 @@ function addPlayer(lobby, socket, name, requestedAvatar) {
 // Player list that is safe to send to clients
 function publicPlayers(lobby) {
     return Array.from(lobby.players.values()).map((player) => {
-        const { id, name, avatar, score, hasGuessed, disconnected } = player;
-        return { id, name, avatar, score, hasGuessed, disconnected, isHost: id === lobby.hostId, isArtist: isArtist(lobby, player) };
+        const { id, name, avatar, hasGuessed, disconnected } = player;
+        const score = player.score + shownPoints(lobby, player);
+        return { id, name, avatar, score, hasGuessed, disconnected, isHost: id === lobby.hostId, isArtist: isArtist(lobby, player), isReady: hasHandedIn(lobby, player) };
     });
 }
 
@@ -531,7 +563,7 @@ function applyGameSettings(lobby, data) {
 }
 
 function isTurnActive(lobby) {
-    return lobby.gameState === 'choosing' || lobby.gameState === 'drawing';
+    return lobby.gameState === 'choosing' || lobby.gameState === 'drawing' || isTitlePhase(lobby);
 }
 
 // Artists and the pen. A turn has one artist or more, depending on the mode. All of them know the
@@ -613,6 +645,7 @@ function sendPen(lobby) {
 
 // An artist dropped or left. Whoever is still there carries on.
 function handleArtistGone(lobby, player) {
+    if (isTitlePhase(lobby)) return; // Their work is done
     const [remaining] = presentArtists(lobby);
     if (lobby.gameState === 'choosing') {
         if (!remaining) {
@@ -627,7 +660,12 @@ function handleArtistGone(lobby, player) {
         return;
     }
     if (!remaining) {
-        endTurn(lobby);
+        if (modeOf(lobby).titles && isBlank(lobby.drawingData)) {
+            player.hasDrawn = false; // They may try again
+            skipTurn(lobby, 'left before drawing anything');
+        } else {
+            finishDrawing(lobby);
+        }
         return;
     }
     if (lobby.pen.holder === player) givePen(lobby, remaining);
@@ -763,6 +801,7 @@ function startTurn(lobby) {
     lobby.drawingData = [];
     lobby.undoneActions = [];
     lobby.guesses = [];
+    lobby.titleRound = null;
     lobby.lastTurnEnd = null;
     lobby.revealedIndices = [];
     lobby.currentHint = '';
@@ -829,7 +868,7 @@ function beginDrawing(lobby, topic, autoPicked = false) {
     lobby.answer = answerFor(topic, lobby.mashups.get(topic));
     lobby.gameState = 'drawing';
     lobby.turnStartTime = Date.now();
-    lobby.currentHint = generateHint(topic, []);
+    lobby.currentHint = modeOf(lobby).titles ? '' : generateHint(topic, []); // Even its length is a secret there
     givePen(lobby, lobby.picker);
     
     const artistIds = lobby.artists.map(p => p.id);
@@ -848,7 +887,13 @@ function beginDrawing(lobby, topic, autoPicked = false) {
     io.to(artistIds).emit('topicSelected', { ...payload, topic, autoPicked });
     
     startHintTimer(lobby);
-    lobby.turnTimer = setTimeout(() => endTurn(lobby), lobby.drawTime * 1000);
+    lobby.turnTimer = setTimeout(() => finishDrawing(lobby), lobby.drawTime * 1000);
+}
+
+// Time is up, or there is nobody left to draw
+function finishDrawing(lobby) {
+    if (modeOf(lobby).titles) startWriting(lobby);
+    else endTurn(lobby);
 }
 
 // What players see of the break between turns
@@ -961,7 +1006,11 @@ function endTurn(lobby, forceEnd = false) {
         player.score += Math.round(lobby.guesses.length * 25 * pointsFactor(lobby));
     }
     
-    if (lobby.gameState === 'drawing') {
+    const { titles } = modeOf(lobby);
+    const reveal = lobby.gameState === 'reveal' ? lobby.titleRound.reveal : null;
+    if (reveal) settleTitles(lobby, reveal);
+    
+    if (lobby.gameState !== 'choosing') {
         noteTeam(lobby);
         lobby.album.add(lobby.drawingData, {
             word: lobby.currentTopic,
@@ -969,7 +1018,8 @@ function endTurn(lobby, forceEnd = false) {
             artists: artists,
             solved: lobby.guesses.length > 0,
             wrongGuesses: lobby.wrongGuessCount,
-            ranOut: drawTimeRemaining(lobby) < 1
+            ranOut: !titles && drawTimeRemaining(lobby) < 1,
+            bestFake: reveal ? reveal.bestFake : null
         });
     }
     clearSabotage(lobby);
@@ -980,6 +1030,7 @@ function endTurn(lobby, forceEnd = false) {
         isMashup: isMashupTurn(lobby),
         sketcherName: joinNames(artists),
         guesses: lobby.guesses,
+        bestFake: publicFake(reveal && reveal.bestFake),
         ...roundProgress(lobby),
         replayData: lobby.drawingData
     };
@@ -995,6 +1046,268 @@ function publishTurnEnd(lobby, gameEnded) {
     io.to(lobby.id).emit('roundEnded', lobby.lastTurnEnd);
     if (gameEnded) openGallery(lobby);
     updateNextTurnTimer(lobby);
+}
+
+// Titles, in modes where nobody guesses. Once the drawing is done the game goes through three more
+// states: writing (everyone but the artist makes up a title), voting (they look for the real one
+// among them) and reveal. Each has a time limit, and the first two end once every connected player
+// has handed something in.
+const TITLE_PHASES = ['writing', 'voting', 'reveal'];
+const isTitlePhase = lobby => TITLE_PHASES.includes(lobby.gameState);
+const phaseTimeRemaining = lobby => Math.max(0, (lobby.phaseDeadline - Date.now()) / 1000);
+const triesLeft = (lobby, player) => MAX_TITLE_TRIES - (lobby.titleRound.tries.get(player) || 0);
+
+// One look for all titles, the real one included, so that the way they are typed gives nothing away:
+// plain quotes, no capitals but the first, no "A" or "The" in front, nothing but words at the ends
+function tidyTitle(text) {
+    const plain = text.normalize('NFC')
+        .replace(/[\p{Cc}\s]+/gu, ' ').replace(/\p{C}/gu, '') // Line breaks, then what can't be seen
+        .replace(/(\p{M}{2})\p{M}+/gu, '$1')
+        .replace(/[‘’ʼ`´]/g, "'").replace(/[“”„«»]/g, '"').replace(/[‐-―]/g, '-').trim();
+    const words = Array.from(plain).slice(0, MAX_TITLE_LENGTH).join('')
+        .replace(/^[^\p{L}\p{N}]+/u, '').replace(/[^\p{L}\p{M}\p{N}%)]+$/u, '').replace(/ {2,}/g, ' ')
+        .toLowerCase()
+        .replace(/^(?:an?|the) (?=.* )/, '')
+        .replace(/(?<![\p{L}\p{N}])i(?![\p{L}\p{N}])/gu, 'I');
+    const [first = '', ...rest] = Array.from(words);
+    return first.toUpperCase() + rest.join('');
+}
+
+// Whether a title is the real one, or so nearly that both on the list would make no sense
+function isTitleTooClose(title, topic, answer) {
+    const normalized = normalizeAnswer(title);
+    if (isCorrectGuess(title, answer) || answer.accepted.some(real => real.length >= 5 && isNearMiss(normalized, real))) return true;
+    // One word turns up in many innocent titles: only longer topics are looked for inside them
+    if (guessWords(topic).length < 2) return false;
+    if (isGuessTooClose(title, answer.accepted) || containsAnswer(title, answer.accepted)) return true;
+    const sorted = text => guessWords(text).filter(w => !ARTICLES.has(w) && !COMMON_WORDS.has(w)).sort().join('');
+    return sorted(title) !== '' && (sorted(title) === sorted(topic) || isNearMiss(sorted(title), sorted(topic)));
+}
+
+function startTitlePhase(lobby, phase, seconds, next) {
+    clearTurnTimers(lobby);
+    lobby.gameState = phase;
+    lobby.phaseDeadline = Date.now() + seconds * 1000;
+    lobby.turnTimer = setTimeout(() => next(lobby), seconds * 1000);
+    for (const player of lobby.players.values()) io.to(player.id).emit('titlePhase', titlePhaseFor(lobby, player));
+}
+
+function startWriting(lobby) {
+    lobby.titleRound = {
+        titles: new Map(), // Player -> what they made up
+        tries: new Map(), // Player -> titles sent in
+        knowers: new Set(), // Players who were told that they came too close
+        options: [], // What there is to choose from: { id, title, isReal, isHouse, isRemoved, authors }
+        votes: new Map(), // Player -> option
+        reveal: null
+    };
+    startTitlePhase(lobby, 'writing', WRITE_SECONDS, startTitleVote);
+}
+
+function submitTitle(lobby, player, text) {
+    const round = lobby.titleRound;
+    const title = tidyTitle(text);
+    const reject = (message, isTooClose = false) => {
+        io.to(player.id).emit('titleRejected', { message, isTooClose, triesLeft: triesLeft(lobby, player) });
+    };
+    if (!/[\p{L}\p{N}]/u.test(title)) return reject('Write a few words first');
+    if (title !== round.titles.get(player)) {
+        if (triesLeft(lobby, player) <= 0) return reject('No more changes this turn');
+        round.tries.set(player, (round.tries.get(player) || 0) + 1);
+        if (isTitleTooClose(title, lobby.currentTopic, lobby.answer)) {
+            round.knowers.add(player);
+            reject('Too close to the real one, try something else', true);
+            updateTitlePhase(lobby); // That may have been the last try
+            return;
+        }
+        round.titles.set(player, title);
+    }
+    io.to(player.id).emit('titleAccepted', { title, triesLeft: triesLeft(lobby, player) });
+    updateTitlePhase(lobby);
+}
+
+// All titles in random order. The same idea twice is one title with several authors.
+function gatherTitles(lobby) {
+    const real = { title: tidyTitle(lobby.currentTopic) || lobby.currentTopic, isReal: true, isHouse: false, authors: [] };
+    const fakes = new Map();
+    for (const [player, title] of lobby.titleRound.titles) {
+        const key = normalizeAnswer(title);
+        if (fakes.has(key)) fakes.get(key).authors.push(player);
+        else fakes.set(key, { title, isReal: false, isHouse: false, authors: [player] });
+    }
+    const missing = MIN_TITLES - 1 - fakes.size;
+    if (missing > 0) {
+        // Never offered in this game, and not again: someone would remember
+        const isNew = word => !fakes.has(normalizeAnswer(word)) && !isTitleTooClose(word, lobby.currentTopic, lobby.answer);
+        const unused = words => shuffle(words.filter(word => isNew(word) && !lobby.usedWords.has(normalizeAnswer(word))));
+        const spare = shuffle(bluffPrompts.filter(isNew));
+        for (const word of new Set([...unused(wordPool(lobby)), ...unused(bluffPrompts), ...spare])) {
+            const title = tidyTitle(word);
+            const key = normalizeAnswer(title);
+            if (!title || fakes.has(key)) continue;
+            fakes.set(key, { title, isReal: false, isHouse: true, authors: [] });
+            lobby.usedWords.add(normalizeAnswer(word));
+            if (fakes.size >= MIN_TITLES - 1) break;
+        }
+    }
+    return shuffle([real, ...fakes.values()]).map((option, i) => ({ ...option, id: i + 1, isRemoved: false }));
+}
+
+function startTitleVote(lobby) {
+    lobby.titleRound.options = gatherTitles(lobby);
+    startTitlePhase(lobby, 'voting', TITLE_VOTE_SECONDS, startReveal);
+}
+
+// Whether a player has done their part of this phase
+function hasHandedIn(lobby, player) {
+    if (isArtist(lobby, player)) return false;
+    if (lobby.gameState === 'writing') return lobby.titleRound.titles.has(player) || triesLeft(lobby, player) <= 0;
+    return lobby.gameState === 'voting' && lobby.titleRound.votes.has(player);
+}
+
+const titleMakers = lobby => connectedPlayers(lobby).filter(player => !isArtist(lobby, player));
+const waitingForTitles = lobby => titleMakers(lobby).filter(player => !hasHandedIn(lobby, player)).length;
+
+// After a title, a vote or a departure
+function updateTitlePhase(lobby) {
+    if (lobby.gameState !== 'writing' && lobby.gameState !== 'voting') return;
+    const waitingFor = waitingForTitles(lobby);
+    // With everyone gone the time limit applies: someone may be back before it is over
+    if (waitingFor > 0 || titleMakers(lobby).length === 0) {
+        io.to(lobby.id).emit('titleProgress', { waitingFor, players: publicPlayers(lobby) });
+    } else if (lobby.gameState === 'writing') {
+        startTitleVote(lobby);
+    } else {
+        startReveal(lobby);
+    }
+}
+
+// What a player may know of the current phase
+function titlePhaseFor(lobby, player) {
+    const { gameState: phase, titleRound: round } = lobby;
+    const status = {
+        phase,
+        secondsLeft: phaseTimeRemaining(lobby),
+        drawn: lobby.drawingData.length, // Lets the artist drop what came too late
+        players: publicPlayers(lobby),
+        waitingFor: waitingForTitles(lobby)
+    };
+    if (phase === 'writing') return { ...status, title: round.titles.get(player) || null, triesLeft: triesLeft(lobby, player) };
+    if (phase === 'reveal') return { ...status, reveal: publicReveal(lobby) };
+    const vote = round.votes.get(player);
+    return {
+        ...status,
+        options: round.options.map(option => ({
+            id: option.id,
+            title: option.isRemoved ? null : option.title,
+            isMine: option.authors.includes(player)
+        })),
+        vote: vote ? vote.id : null
+    };
+}
+
+// Work out the result, and when each part of it is shown: the fakes one by one, the most successful
+// last, then the real title, then the points. Points are only added once the reveal is over.
+function startReveal(lobby) {
+    const { options, votes } = lobby.titleRound;
+    const voters = Array.from(votes.keys()).filter(player => lobby.players.get(player.id) === player);
+    const shown = shuffle(options.map(option => ({ ...option, voters: voters.filter(player => votes.get(player) === option) })));
+    const real = shown.find(option => option.isReal);
+    const fakes = shown.filter(option => !option.isReal).sort((a, b) => a.voters.length - b.voters.length);
+    
+    const points = new Map();
+    const give = (player, amount) => points.set(player, (points.get(player) || 0) + amount);
+    real.voters.forEach(player => give(player, TITLE_POINTS.truth));
+    for (const { authors, voters: fooled, isRemoved } of fakes) {
+        if (fooled.length > 0 && !isRemoved) authors.forEach(player => give(player, fooled.length * TITLE_POINTS.fooled));
+    }
+    // Too easy or too hard to tell is no good drawing
+    const found = real.voters.length;
+    if (found > 0 && found < voters.length) creditedArtists(lobby).forEach(player => give(player, found * TITLE_POINTS.artist));
+    
+    // In milliseconds: at most 11.5 seconds, however many fakes there are
+    const lengthOf = fake => (fake.voters.length > 0 ? 1700 : 900);
+    const total = fakes.reduce((sum, fake) => sum + lengthOf(fake), 0);
+    const scale = REVEAL_SECONDS / 11.5;
+    const pace = Math.min(1, 5500 / total) * scale;
+    let at = 700 * scale;
+    for (const fake of fakes) {
+        fake.at = Math.round(at);
+        at += lengthOf(fake) * pace;
+    }
+    real.at = Math.round(at + 900 * scale);
+    const pointsAt = Math.round(real.at + 2200 * scale);
+    
+    const successful = fakes.filter(fake => fake.voters.length > 0 && !fake.isRemoved);
+    const best = successful.sort((a, b) => b.voters.length - a.voters.length || a.isHouse - b.isHouse)[0];
+    lobby.titleRound.reveal = {
+        options: options.map(({ id }) => shown.find(option => option.id === id)),
+        points,
+        pointsAt,
+        startedAt: Date.now(),
+        bestFake: best ? { title: best.title, authors: best.authors, fooled: best.voters.length } : null
+    };
+    startTitlePhase(lobby, 'reveal', (pointsAt + 2200 * scale) / 1000, endTurn);
+}
+
+function publicReveal(lobby) {
+    const { options, points, pointsAt, startedAt } = lobby.titleRound.reveal;
+    const person = ({ id, name, avatar }) => ({ id, name, avatar });
+    return {
+        options: options.map(({ id, title, isReal, isHouse, isRemoved, authors, voters, at }) => ({
+            id, isReal, isHouse, isRemoved, at,
+            title: isRemoved && !isReal ? null : title,
+            authors: isHouse ? [{ id: null, name: HOUSE_NAME, avatar: null }] : authors.map(person),
+            voters: voters.map(person)
+        })),
+        pointsAt,
+        points: Array.from(points, ([player, amount]) => ({ ...person(player), points: amount, score: player.score + amount }))
+            .sort((a, b) => b.points - a.points),
+        elapsed: Date.now() - startedAt
+    };
+}
+
+// Points that have been shown in the reveal but not added yet
+function shownPoints(lobby, player) {
+    if (lobby.gameState !== 'reveal') return 0;
+    const { points, pointsAt, startedAt } = lobby.titleRound.reveal;
+    return Date.now() - startedAt >= pointsAt ? points.get(player) || 0 : 0;
+}
+
+function settleTitles(lobby, { points, options }) {
+    const count = (counts, player, by) => counts.set(player, (counts.get(player) || 0) + by);
+    points.forEach((amount, player) => {
+        player.score += amount;
+    });
+    for (const { isReal, isRemoved, authors, voters } of options) {
+        voters.forEach(player => count(isReal ? lobby.truths : lobby.gullible, player, 1));
+        if (voters.length > 0 && !isRemoved) authors.forEach(player => count(lobby.bluffs, player, voters.length));
+    }
+}
+
+// The best fake of a turn, for the captions
+function publicFake(fake) {
+    if (!fake) return null;
+    const { title, authors, fooled } = fake;
+    return { title, fooled, by: joinNames(authors) || HOUSE_NAME, playerIds: authors.map(player => player.id) };
+}
+
+// Kicked, perhaps for what they wrote. Titles that others came up with too stay.
+function hideTitlesOf(lobby, player) {
+    const isTheirs = ({ authors }) => authors.length === 1 && authors[0] === player;
+    if (lobby.gameState === 'writing') lobby.titleRound.titles.delete(player);
+    if (lobby.gameState === 'voting') lobby.titleRound.options.filter(isTheirs).forEach(option => removeTitle(lobby, option));
+    const reveal = isTitlePhase(lobby) ? lobby.titleRound.reveal : null;
+    for (const drawing of reveal ? [reveal, ...lobby.album.drawings] : lobby.album.drawings) {
+        if (drawing.bestFake && isTheirs(drawing.bestFake)) drawing.bestFake = null;
+    }
+}
+
+// The words go, the option stays: nobody but the artist knows whether it was the real one, and
+// turning the host down for that one would tell
+function removeTitle(lobby, option) {
+    option.isRemoved = true;
+    io.to(lobby.id).emit('titleRemoved', { id: option.id });
 }
 
 // Sabotage. A correct guess earns a card for the rest of the turn. Effects are only ever shown:
@@ -1070,6 +1383,9 @@ function clearGallery(lobby) {
     lobby.fastestGuesses = [];
     lobby.nearMisses.clear();
     lobby.wrongGuesses.clear();
+    lobby.bluffs.clear();
+    lobby.truths.clear();
+    lobby.gullible.clear();
 }
 
 // Players with something to vote for who haven't. Someone who dropped may be back in a moment, so
@@ -1099,8 +1415,8 @@ function sendGallery(lobby, player) {
         secondsLeft: Math.max(0, (lobby.voteDeadline - Date.now()) / 1000),
         waitingFor: waitingToVote(lobby).length,
         vote: lobby.votes.get(player) || null,
-        drawings: lobby.album.drawings.map(({ id, word, isMashup, artists }) => ({
-            id, word, isMashup, artist: joinNames(artists), isMine: artists.includes(player),
+        drawings: lobby.album.drawings.map(({ id, word, isMashup, artists, bestFake }) => ({
+            id, word, isMashup, bestFake: publicFake(bestFake), artist: joinNames(artists), isMine: artists.includes(player),
             artists: artists.map(artist => ({ name: artist.name, avatar: artist.avatar, isMe: artist === player }))
         })),
         ...awardsPayload(lobby)
@@ -1154,12 +1470,17 @@ function chooseAwards(lobby) {
     // A turn cut short is no failure, unless someone had a go
     const unsolved = drawings.filter(drawing => !drawing.solved && (drawing.ranOut || drawing.wrongGuesses > 0));
     const wrongGuesses = Array.from(lobby.wrongGuesses, ([player, best]) => ({ player, ...best }));
+    const most = counts => topScorers(Array.from(counts, ([player, count]) => ({ player, count })), entry => entry.count);
+    // Those that rely on guessing, or on made-up titles, have no winners in the other modes
     return [
         award('picasso', topScorers(drawings, d => counts[d.id] || 0).map(d => ({ ...ofDrawing(d), votes: counts[d.id] }))),
         award('speed', lobby.fastestGuesses),
-        award('close', topScorers(Array.from(lobby.nearMisses, ([player, count]) => ({ player, count })), entry => entry.count)),
+        award('close', most(lobby.nearMisses)),
         award('nobody', topScorers(unsolved, d => d.wrongGuesses + 1).map(ofDrawing)),
-        award('wrong', topScorers(wrongGuesses, entry => entry.score).slice(0, 1).map(({ score, ...entry }) => entry))
+        award('wrong', topScorers(wrongGuesses, entry => entry.score).slice(0, 1).map(({ score, ...entry }) => entry)),
+        award('bluffer', most(lobby.bluffs)),
+        award('detector', most(lobby.truths)),
+        award('gullible', most(lobby.gullible))
     ].filter(({ winners }) => winners.length > 0);
 }
 
@@ -1239,7 +1560,7 @@ function postponeTurn(lobby, player) {
 }
 
 // Fault tolerance: Every artist is gone and nothing was drawn
-function skipTurn(lobby) {
+function skipTurn(lobby, why = 'left before choosing a word') {
     const { artists } = lobby;
     clearTurnTimers(lobby);
     lobby.gameState = 'finished';
@@ -1252,15 +1573,20 @@ function skipTurn(lobby) {
         return;
     }
     io.to(lobby.id).emit('roundSkipped', {
-        reason: `${joinNames(artists)} left before choosing a word`,
+        reason: `${joinNames(artists)} ${why}`,
         ...roundProgress(lobby)
     });
     updateNextTurnTimer(lobby);
 }
 
+// For the host's screen; null while a word on the list may be the title they have to find. Whoever
+// typed them in knows them anyway.
+const mayListWords = (lobby, player) => !(lobby.gameActive && modeOf(lobby).titles) || lobby.customWordsBy === player;
+const customWordsFor = (lobby, player) => (mayListWords(lobby, player) ? lobby.customWords : null);
+
 function setHost(lobby, player) {
     lobby.hostId = player.id;
-    io.to(player.id).emit('becameHost', { customWords: lobby.customWords });
+    io.to(player.id).emit('becameHost', { customWords: customWordsFor(lobby, player) });
     io.to(lobby.id).emit('hostChanged', {
         newHostId: player.id,
         newHostName: player.name
@@ -1283,6 +1609,7 @@ function settleAfterDeparture(lobby, player) {
         endTurnIfAllGuessed(lobby);
     }
     updateNextTurnTimer(lobby);
+    updateTitlePhase(lobby);
     updateVoting(lobby);
 }
 
@@ -1312,7 +1639,10 @@ function removePlayer(lobby, playerId, event = 'playerLeft') {
     if (lobby.hostId === playerId) {
         transferHost(lobby);
     }
-    if (event === 'playerKicked') lobby.wrongGuesses.delete(player); // Perhaps the very reason
+    if (event === 'playerKicked') {
+        lobby.wrongGuesses.delete(player); // Perhaps the very reason
+        hideTitlesOf(lobby, player);
+    }
     io.to(lobby.id).emit(event, {
         playerName: player.name,
         players: publicPlayers(lobby),
@@ -1562,11 +1892,13 @@ io.on('connection', (socket) => {
         lobby.currentHint = '';
         lobby.drawingData = [];
         lobby.undoneActions = [];
+        lobby.titleRound = null;
         lobby.lastTurnEnd = null;
         clearSabotage(lobby);
         clearGallery(lobby);
         
         io.to(lobby.id).emit('returnedToLobby');
+        socket.emit('customWords', { words: lobby.customWords }); // A new host may not have seen them yet
     });
     
     on('draw', (data) => {
@@ -1629,8 +1961,8 @@ io.on('connection', (socket) => {
     // Fault tolerance: Request timer resync from server
     on('requestTimerResync', () => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.gameState !== 'drawing') return;
-        socket.emit('timerResync', { timeRemaining: drawTimeRemaining(lobby) });
+        if (!lobby || (lobby.gameState !== 'drawing' && !isTitlePhase(lobby))) return;
+        socket.emit('timerResync', { timeRemaining: isTitlePhase(lobby) ? phaseTimeRemaining(lobby) : drawTimeRemaining(lobby) });
     });
     
     // State a rejoining or resyncing player needs. The topic is only included if they know it.
@@ -1659,7 +1991,8 @@ io.on('connection', (socket) => {
             drawingData: lobby.drawingData,
             drawTimeRemaining: drawTimeRemaining(lobby),
             throwsLeft: canThrowThings(lobby) && !isSketcher ? player.throwsLeft : null,
-            sabotage: { card: player.sabotageCard, ...sabotageStatus(lobby) }
+            sabotage: { card: player.sabotageCard, ...sabotageStatus(lobby) },
+            titles: isTitlePhase(lobby) ? titlePhaseFor(lobby, player) : null
         };
     };
     
@@ -1671,7 +2004,7 @@ io.on('connection', (socket) => {
     
     const handleGuess = (text) => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.gameState !== 'drawing') return;
+        if (!lobby || lobby.gameState !== 'drawing' || modeOf(lobby).titles) return;
         
         const player = lobby.players.get(socket.id);
         if (!player || isArtist(lobby, player) || player.hasGuessed || typeof text !== 'string') return;
@@ -1760,7 +2093,7 @@ io.on('connection', (socket) => {
     // Custom words management
     on('updateCustomWords', (data) => {
         const lobby = hostedLobby('update custom words');
-        if (!lobby) return;
+        if (!lobby || !mayListWords(lobby, lobby.players.get(socket.id))) return;
         
         if (!Array.isArray(data.words)) {
             socket.emit('error', { message: 'Invalid words format' });
@@ -1776,6 +2109,7 @@ io.on('connection', (socket) => {
             if (unique.size === 100) break;
         }
         lobby.customWords = Array.from(unique.values());
+        lobby.customWordsBy = lobby.players.get(socket.id);
         lobby.useCustomWordsOnly = Boolean(data.useCustomWordsOnly) && lobby.customWords.length >= TOPIC_CHOICE_COUNT;
         
         socket.emit('customWordsUpdated', {
@@ -1872,14 +2206,20 @@ io.on('connection', (socket) => {
         let message = data.message.trim().substring(0, 200);
         if (message.length === 0) return;
         
+        const { titles } = modeOf(lobby);
+        const isSketcher = isArtist(lobby, player);
         if (lobby.gameState === 'drawing') {
             // Anything said by a player who is still guessing is a guess
-            if (!player.hasGuessed && !isArtist(lobby, player)) {
+            if (!player.hasGuessed && !isSketcher && !titles) {
                 handleGuess(message);
                 return;
             }
             // Players who know the word must not reveal it to those still guessing
-            message = maskAnswer(message, lobby.answer);
+            if (isSketcher || !titles) message = maskAnswer(message, lobby.answer);
+        } else if (lobby.gameState === 'writing' || lobby.gameState === 'voting') {
+            if (isSketcher) return; // Any comment on the titles would be a hint
+            // Only for those who know anyway: for others the mask would confirm a hunch
+            if (lobby.titleRound.knowers.has(player)) message = maskAnswer(message, lobby.answer);
         }
         
         io.to(lobby.id).emit('chatMessage', {
@@ -1938,6 +2278,61 @@ io.on('connection', (socket) => {
         };
         socket.broadcast.to(lobby.id).emit('itemThrown', payload);
         socket.emit('itemThrown', { ...payload, throwsLeft: player.throwsLeft });
+    });
+    
+    // Bluff: the artist has finished before the time is up
+    on('finishDrawing', () => {
+        const lobby = sketchingLobby();
+        if (!lobby || !modeOf(lobby).titles) return;
+        if (isBlank(lobby.drawingData)) {
+            socket.emit('error', { message: 'Draw something first!' });
+            return;
+        }
+        finishDrawing(lobby);
+    });
+    
+    // Bluff: a made-up title
+    on('submitTitle', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        if (!player || lobby.gameState !== 'writing' || isArtist(lobby, player) || typeof data.title !== 'string') return;
+        submitTitle(lobby, player, data.title.substring(0, 200));
+    });
+    
+    // Bluff: vote for the title that looks real. It can be changed until the vote is over.
+    on('voteTitle', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        if (!player || lobby.gameState !== 'voting' || isArtist(lobby, player)) return;
+        const option = lobby.titleRound.options.find(({ id }) => id === data.id);
+        if (!option || option.authors.includes(player)) return;
+        
+        lobby.titleRound.votes.set(player, option);
+        socket.emit('titleVoteCounted', { id: option.id });
+        updateTitlePhase(lobby);
+    });
+    
+    // Bluff: blot out a rude title (host only)
+    on('removeTitle', (data) => {
+        const lobby = hostedLobby('remove titles');
+        if (!lobby || lobby.gameState !== 'voting') return;
+        const option = lobby.titleRound.options.find(({ id }) => id === data.id);
+        if (option && !option.isRemoved) removeTitle(lobby, option);
+    });
+    
+    // Bluff: on to the scores (host only)
+    on('skipReveal', () => {
+        const lobby = hostedLobby('skip the reveal');
+        if (lobby && lobby.gameState === 'reveal') endTurn(lobby);
+    });
+    
+    // Take a made-up title out of the gallery (host only)
+    on('hideFake', (data) => {
+        const lobby = hostedLobby('hide titles');
+        const drawing = lobby && lobby.galleryPhase && lobby.album.find(data.id);
+        if (!drawing || !drawing.bestFake) return;
+        drawing.bestFake = null;
+        io.to(lobby.id).emit('fakeHidden', { id: drawing.id });
     });
     
     // Use the sabotage card. The server knows which one it is.
@@ -2045,7 +2440,7 @@ io.on('connection', (socket) => {
             doodles: lobbyDoodles(lobby),
             avatarReset: player.avatarResetUnseen ? player.avatar : null,
             settings: lobbySettings(lobby),
-            customWords: isHost ? lobby.customWords : undefined,
+            customWords: isHost ? customWordsFor(lobby, player) : undefined,
             ...gameStateFor(lobby)
         });
         player.avatarResetUnseen = false;

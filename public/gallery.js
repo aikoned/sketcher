@@ -7,6 +7,7 @@
  *   Gallery.setVote(id)           our vote was counted
  *   Gallery.setWaiting(count)     how many still have to vote
  *   Gallery.showAwards(data)      voting is over, or the host hid an award
+ *   Gallery.hideFake(id)          the host took a made-up title away (Bluff)
  *   Gallery.close()
  *
  * The list arrives first; a drawing is only fetched once it is on screen. Paints with
@@ -21,12 +22,16 @@ const Gallery = (() => {
     const calm = matchMedia('(prefers-reduced-motion: reduce)');
     const $ = id => document.getElementById(id);
 
+    const times = count => (count === 1 ? 'once' : count === 2 ? 'twice' : `${count} times`);
     const AWARDS = {
         picasso: { title: 'Accidental Picasso', icon: '🎨', text: w => `“${w.word}” got ${w.votes} ${w.votes === 1 ? 'vote' : 'votes'}` },
         speed: { title: 'Speed Demon', icon: '⚡', text: w => `Got “${w.word}” in ${(w.timeTaken / 1000).toFixed(1)} seconds` },
         close: { title: 'So Close', icon: '🔥', text: w => `${w.count} near ${w.count === 1 ? 'miss' : 'misses'}` },
         nobody: { title: 'Nobody Got It', icon: '🤷', text: w => `“${w.word}” stumped everyone` },
-        wrong: { title: 'Best Wrong Guess', icon: '💬', text: w => `“${w.guess}” for “${w.word}”` }
+        wrong: { title: 'Best Wrong Guess', icon: '💬', text: w => `“${w.guess}” for “${w.word}”` },
+        bluffer: { title: 'Master Bluffer', icon: '🎭', text: w => `Fooled other players ${times(w.count)}` },
+        detector: { title: 'Human Lie Detector', icon: '🕵️', text: w => `Found ${w.count} real ${w.count === 1 ? 'title' : 'titles'}` },
+        gullible: { title: 'Too Gullible', icon: '🐟', text: w => `Fell for a fake ${times(w.count)}` }
     };
 
     let drawings = [];
@@ -178,9 +183,31 @@ const Gallery = (() => {
         word.classList.toggle('long', drawing.word.length > 16);
         watch.append(thumb(drawing), word, by);
         if (drawing.isMashup) watch.append(el('span', 'mashup-badge', 'Mash-up'));
+        if (showsFake(drawing)) watch.append(el('span', 'polaroid-fake', fakeCaption(drawing)));
         watch.addEventListener('click', () => openDrawing(drawing));
         card.append(watch, voteButton(drawing));
+        if (showsFake(drawing)) {
+            const hide = el('button', 'fake-hide host-only', 'Hide fake');
+            hide.type = 'button';
+            hide.title = 'Hide this made-up title for everyone';
+            hide.setAttribute('aria-label', `Hide the fake title “${drawing.bestFake.title}” for everyone`);
+            hide.addEventListener('click', () => socket.emit('hideFake', { id: drawing.id }));
+            card.append(hide);
+        }
         return card;
+    }
+
+    // Bluff: the made-up title that fooled the most players. Not from someone we muted.
+    const showsFake = ({ bestFake }) => Boolean(bestFake) && !bestFake.playerIds.some(id => mutedPlayers.has(id));
+    const fakeCaption = ({ bestFake: { title, by, fooled } }) => `Best fake: “${title}” by ${by}, fooled ${fooled}`;
+
+    function hideFake(id) {
+        const drawing = drawings.find(d => d.id === id);
+        if (!drawing) return;
+        drawing.bestFake = null;
+        const card = document.querySelector(`.gallery-card[data-id="${Number(id)}"]`);
+        for (const part of card.querySelectorAll('.polaroid-fake, .fake-hide')) part.remove();
+        if (open && open.drawing === drawing) $('drawingFake').classList.add('hidden');
     }
 
     function voteButton(drawing) {
@@ -300,6 +327,8 @@ const Gallery = (() => {
         open = { drawing, actions: null };
         $('drawingWord').textContent = drawing.word;
         $('drawingArtist').replaceChildren(...faces(drawing.artists), el('span', '', `drawn by ${artistNames(drawing, 'you')}`));
+        $('drawingFake').textContent = showsFake(drawing) ? fakeCaption(drawing) : '';
+        $('drawingFake').classList.toggle('hidden', !showsFake(drawing));
         $('drawingVote').replaceChildren(voteButton(drawing));
         $('drawingNote').textContent = '';
         for (const id of ['prevDrawingBtn', 'nextDrawingBtn']) $(id).disabled = drawings.length < 2;
@@ -391,5 +420,5 @@ const Gallery = (() => {
         showTab($('tabPodium'));
     }
 
-    return Object.freeze({ show, addDrawing, setVote, setWaiting, showAwards, close, openedDrawing, unpack });
+    return Object.freeze({ show, addDrawing, setVote, setWaiting, showAwards, hideFake, close, openedDrawing, unpack });
 })();

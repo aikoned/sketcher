@@ -171,7 +171,7 @@
                 </div>
                 <div id="wordsPane" class="settings-pane hidden" role="tabpanel" aria-labelledby="tabWords">
                 <!-- Word Pack Settings -->
-                <div class="word-packs-section">
+                <div class="word-packs-section" data-setting="packs">
                     <div class="setting-group" role="group" aria-label="Difficulty">
                         <span class="setting-label">Difficulty</span>
                         <div class="toggle-group">
@@ -199,7 +199,7 @@
 
                 <!-- Custom Words Section -->
                 <div class="custom-words-section">
-                    <label for="customWordsInput" class="setting-label">Your own words (optional)</label>
+                    <label for="customWordsInput" id="customWordsLabel" class="setting-label">Your own words (optional)</label>
                     <textarea id="customWordsInput" placeholder="Enter custom words, one per line..." rows="2"></textarea>
                     <div class="custom-words-actions">
                         <label for="useCustomWordsOnly" class="check"><input type="checkbox" id="useCustomWordsOnly"> Use only custom words</label>
@@ -240,6 +240,7 @@
                             <span id="penStatus" class="visually-hidden" role="status"></span>
                             <span id="mashupBadge" class="mashup-badge hidden">Mash-up ×1.5</span>
                         </div>
+                        <button type="button" id="doneDrawingBtn" class="btn btn-primary done-btn hidden" title="Finish your drawing early">Done!</button>
                     </div>
                     <div id="lagIndicator" class="lag-indicator" title="Connection quality">
                         <span class="lag-dot"></span>
@@ -330,9 +331,26 @@
                     </div>
                 </div>
 
+                <!-- Bluff: writing titles, voting and the reveal. See bluff.js -->
+                <section id="titlePanel" class="title-panel panel hidden" aria-labelledby="titleHeading">
+                    <div class="title-head">
+                        <h3 id="titleHeading"></h3>
+                        <span id="titleWaiting" class="title-waiting"></span>
+                        <button type="button" id="skipRevealBtn" class="btn btn-small btn-quiet host-only hidden">Skip</button>
+                    </div>
+                    <form id="titleForm" class="title-form">
+                        <input type="text" id="titleInput" maxlength="60" placeholder="Your fake title" aria-label="Your fake title" aria-describedby="titleNote" autocomplete="off" spellcheck="true" enterkeyhint="send">
+                        <button id="sendTitleBtn" class="btn btn-primary">Send it</button>
+                    </form>
+                    <p id="titleNote" class="title-note" role="status"></p>
+                    <ul id="titleOptions" class="title-options" aria-labelledby="titleHeading"></ul>
+                    <ul id="titlePoints" class="title-points hidden" aria-label="Points"></ul>
+                    <span id="titleStatus" class="visually-hidden" role="status"></span>
+                </section>
+
                 <!-- Combined Chat and Guessing Panel -->
                 <div id="chatPanel" class="chat-panel panel">
-                    <h3>Guesses and chat</h3>
+                    <h3 id="chatHeading">Guesses and chat</h3>
                     <div id="chatMessages" class="chat-messages" role="log" aria-live="polite"></div>
                     <button id="newMessagesPill" class="new-messages-pill hidden" type="button">New messages</button>
                     <!-- The card a correct guess earns: see sabotage.js -->
@@ -354,9 +372,10 @@
         <!-- Round End Screen -->
         <div id="roundEndScreen" class="screen hidden">
             <div id="roundEndInfo" class="reveal">
-                <p>The word was</p>
+                <p id="revealLabel">The word was</p>
                 <h2><strong id="revealedTopic"></strong></h2>
                 <p id="revealedArtists" class="revealed-artists hidden"></p>
+                <p id="revealedFake" class="revealed-fake hidden"></p>
                 <span id="revealedMashup" class="mashup-badge hidden">Mash-up ×1.5</span>
             </div>
 
@@ -401,7 +420,7 @@
             </div>
             <div id="podiumPane" class="end-pane" role="tabpanel" aria-labelledby="tabPodium">
                 <div id="gameEndInfo">
-                    <p>The final word was <strong id="gameEndTopic"></strong></p>
+                    <p><span id="gameEndLabel">The final word was</span> <strong id="gameEndTopic"></strong></p>
                     <p id="gameEndArtists" class="hidden"></p>
                 </div>
                 <div class="podium-container">
@@ -452,6 +471,7 @@
             <li>Guess the word from the drawing. Faster guesses score more.</li>
             <li>Drawing? You score for every player who gets it.</li>
             <li>Tag Team? Two of you share a drawing. Swap the pen every 10 seconds; undo and clear only touch what you just drew.</li>
+            <li>Bluff? The artist draws a strange title. The others make up fake ones, then vote for the real one: 100 for finding it, 50 for each player you fool. The artist gets 50 per finder, but nothing if everybody or nobody finds it.</li>
             <li>Mash-up words are worth 1.5 times the points. Say both words, in any order.</li>
             <li>Guessing? Pick a tomato, rose or confetti and tap the drawing to throw it.</li>
         </ul>
@@ -493,6 +513,7 @@
             <div>
                 <h2 id="drawingWord"></h2>
                 <p id="drawingArtist" class="drawing-artist"></p>
+                <p id="drawingFake" class="drawing-fake hidden"></p>
             </div>
             <span id="drawingVote"></span>
         </div>
@@ -540,6 +561,7 @@
     <script src="throw.js"></script>
     <script src="sabotage.js"></script>
     <script src="gallery.js"></script>
+    <script src="bluff.js"></script>
     <script src="game.js"></script>
     <script src="ui-fx.js"></script>
     <script src="avatar-picker.js"></script>

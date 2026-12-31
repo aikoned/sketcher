@@ -55,6 +55,8 @@ function pack(actions) {
 // What is still visible: everything after the last clear
 const visibleItems = items => items.slice(items.findLastIndex(item => item[0] === CLEAR) + 1);
 
+const isBlank = actions => visibleItems(pack(actions)).length === 0;
+
 // The same stroke with fewer points. keep(x, y, index) decides; the last point always stays.
 function thinStroke(item, keep) {
     if (item[0] !== STROKE || item.length <= STROKE_HEADER + 4) return item;
@@ -133,4 +135,4 @@ class Album {
     }
 }
 
-module.exports = { Album, SHAPE_TYPES, MAX_ALBUM_BYTES, MAX_DRAWING_BYTES, MAX_ALBUM_DRAWINGS };
+module.exports = { Album, SHAPE_TYPES, isBlank, MAX_ALBUM_BYTES, MAX_DRAWING_BYTES, MAX_ALBUM_DRAWINGS };

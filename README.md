@@ -2,11 +2,11 @@
 A multiplayer drawing guessing game
 
 ## Overview
-Sketcher is a real-time multiplayer web game where players take turns drawing and guessing topics. One player (the sketcher) draws while the others compete to guess what it is. Everyone draws once per round. In Tag Team, two players share each drawing. The faster you guess correctly, the more points you earn!
+Sketcher is a real-time multiplayer web game where players take turns drawing and guessing topics. One player (the sketcher) draws while the others compete to guess what it is. Everyone draws once per round. In Tag Team, two players share each drawing. In Bluff, nobody guesses: everyone makes up a fake title for a strange drawing and tries to spot the real one. The faster you guess correctly, the more points you earn!
 
 ## Features
 - **Multiplayer Lobbies**: Create a lobby and share its code or an invite link
-- **Two Modes**: Classic (one draws, 2+ players) and Tag Team (two draw together, 4+ players)
+- **Three Modes**: Classic (one draws, 2+ players), Tag Team (two draw together, 4+ players) and Bluff (fake titles and a vote, 4+ players)
 - **Fair Rounds**: Every player draws once per round, in a random order (1 to 10 rounds, 2 by default)
 - **Topic Choices**: Sketcher gets 3 topics and 15 seconds to choose; after that one is picked for them
 - **Automatic Turns**: The next turn starts by itself after 10 seconds; the host can pause it or start early
@@ -22,9 +22,10 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 - **Avatars**: Pick one of 12 faces or doodle your own; the host can swap a rude doodle for an ordinary face
 - **Throw Stuff**: Guessers can throw tomatoes, roses and confetti at the drawing, 10 per turn. They splat, slide off and never touch the drawing itself. The host can turn it off, and muted players' throws are hidden
 - **Tag Team**: Two partners draw the same word on the same canvas and swap the pen every 10 seconds, with a countdown and a sound so nobody misses their go. Undo and Clear only reach what you drew since you got the pen, so partners can't wipe each other's work. Both earn the sketcher's points
+- **Bluff**: The artist draws something like "Penguin with a secret". Everyone else writes a fake title, then votes for the one they think is real. The fakes are unmasked one at a time before the real title appears. Finding the real title is worth 100, each player your fake fools is worth 50, and the artist gets 50 per finder, but nothing if everyone or nobody finds it. The host can remove a rude title
 - **Mash-up Words**: Optional two-word mash-ups such as "Penguin Piano", worth 1.5x points to guessers and the sketcher. Either word order counts, and getting one word right tells only you
 - **Sabotage**: Optional. A correct guess earns a random card for that turn: Wobble shakes the sketcher's view, Colour Swap changes their brush (in Tag Team, of whoever has the pen), Fog blurs the picture for players still guessing. Cards only change what people see, never the drawing. They need someone left to guess, so games of two never get any
-- **Gallery and Awards**: After the game, look through every drawing, replay or save any of them, and vote for a favourite. Then come the silly awards: Accidental Picasso, Speed Demon, So Close, Nobody Got It and Best Wrong Guess (the host can hide that one)
+- **Gallery and Awards**: After the game, look through every drawing, replay or save any of them, and vote for a favourite. Then come the silly awards: Accidental Picasso, Speed Demon, So Close, Nobody Got It and Best Wrong Guess (the host can hide that one). Bluff has its own: Master Bluffer, Human Lie Detector and Too Gullible, and the gallery shows each drawing's best fake
 - **Replays**: Watch a drawing again after each turn, or save it as a picture
 - **Clips**: Save a 6-second time-lapse of a drawing with the word and the artist's name (MP4 or WebM, depending on the browser; a picture where video isn't supported)
 - **Reconnecting**: Rejoin after a dropped connection or a refresh with your score and your turn kept
@@ -34,7 +35,7 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 ## How to Play
 1. Enter your name on the welcome screen. Tap the face above it to change your avatar
 2. Create a new lobby, or join one with a lobby code or an invite link
-3. Once there are at least 2 players (4 for Tag Team), the host picks the settings and starts the game
+3. Once there are at least 2 players (4 for Tag Team or Bluff), the host picks the settings and starts the game
 4. If you're the sketcher:
    - Choose one of 3 topics
    - Draw it using the canvas tools
@@ -44,9 +45,10 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
    - The faster you guess correctly, the more points you earn
    - Pick a tomato, a rose or confetti and tap the drawing to throw it
 6. In Tag Team, one of you picks the word and starts drawing. When the countdown reaches zero the pen moves on: finish your line and get your next colour ready while your partner draws
-7. The turn ends when everyone has guessed or time runs out. The next player then draws
-8. A round is over once everyone has drawn. After the last round, the podium shows who won
-9. Open the gallery to vote for your favourite drawing, then see the awards. The host can go back to the lobby at any time
+7. In Bluff, the artist draws and presses Done. The others write a fake title, then vote for the one they think is real (not their own), and then the lies come out
+8. The turn ends when everyone has guessed or time runs out. The next player then draws
+9. A round is over once everyone has drawn. After the last round, the podium shows who won
+10. Open the gallery to vote for your favourite drawing, then see the awards. The host can go back to the lobby at any time
 
 ## Installation & Setup
 
@@ -78,6 +80,9 @@ Other optional environment variables:
 | `CHOICE_SECONDS` | 15 | Time the sketcher has to choose a topic |
 | `NEXT_TURN_SECONDS` | 10 | Break between turns |
 | `PEN_SECONDS` | 10 | Tag Team: how long each partner has the pen |
+| `WRITE_SECONDS` | 30 | Bluff: time to write a fake title |
+| `TITLE_VOTE_SECONDS` | 20 | Bluff: time to vote for the real title |
+| `REVEAL_SECONDS` | 11.5 | Bluff: longest the reveal can take |
 | `VOTE_SECONDS` | 60 | Time to vote in the gallery |
 | `SABOTAGE_COOLDOWN_SECONDS` | 5 | Wait after one sabotage before the next |
 | `ALLOWED_ORIGINS` | same origin only | Comma-separated list of other origins allowed to connect |
@@ -85,10 +90,11 @@ Other optional environment variables:
 `TEST_MODE=1` adds a game mode with other requirements and fewer settings, for testing the mode picker. Don't set it on a public server.
 
 ### Game modes
-Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description, the fewest players to start and to carry on, how many draw together (`artists`) and which settings apply. The lobby shows a picker when there is more than one.
+Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description, the fewest players to start and to carry on, how many draw together (`artists`), whether titles are written and voted on instead of guessed (`titles`), the seconds that follow the drawing (`afterDrawing`, for the estimated game length) and which settings apply. In `settings`, `packs` is the word packs and `words` is the host's own words. The lobby shows a picker when there is more than one.
 
 - **Classic**: one player draws.
 - **Tag Team**: players who haven't drawn this round are paired up, with new partners each round where possible. With an odd number, the last one draws with someone who has already had a turn. If a partner drops out, the other keeps the pen and swapping resumes when they return. With three players left the game goes on (a pair and one guesser); with two it ends.
+- **Bluff**: a turn goes choosing, drawing, writing, voting, reveal. Each phase ends early once every connected player who has to act has done so. A title too close to the real one is refused, and each player has 4 tries per turn. Matching fakes are merged and their authors all score. With fewer than 3 titles, made-up ones from "The house" are added. If the artist leaves, the turn carries on with what they drew, or is skipped if the canvas is empty. With two players left the game ends. Points are the `TITLE_POINTS` constants.
 
 The rest of the server doesn't look at the mode by name. It asks `isArtist(lobby, player)` (knows the word, doesn't guess) and `hasPen(lobby, player)` (may change the drawing).
 
@@ -114,6 +120,7 @@ Sketcher/
 │   ├── clip.js        # Time-lapse video of a drawing
 │   ├── throw.js       # Things thrown at the drawing
 │   ├── sabotage.js    # Sabotage cards and their effects
+│   ├── bluff.js       # Bluff: writing, voting on and revealing titles
 │   ├── gallery.js     # Gallery, voting and awards after a game
 │   ├── doodles.svg    # Background pattern
 │   ├── favicon.svg
@@ -129,6 +136,7 @@ Sketcher/
 - Limits on how often and how much players can throw
 - Memory limits to prevent resource exhaustion. A game's gallery takes at most 2 MB; very detailed drawings lose some detail to fit, and it is freed when the host returns to the lobby
 - Sabotage cards and votes are handed out and checked by the server
+- In Bluff, the real title, who wrote what and who voted for what stay on the server until the reveal
 - Proper disconnection handling
 
 ## Topics Available
@@ -144,6 +152,8 @@ The game includes about 1,300 topics in `word-packs.js`, each split into easy, m
 New lobbies start with General, Doing Stuff and Cursed Combos on easy and medium. The host can change that, add their own words, or play with only their own words (at least 3 are needed).
 
 To add topics, edit the lists in `word-packs.js`. Other spellings or names to accept go in `wordAliases` in the same file. Mash-ups use the single words from General, Animals and Food; add any that read badly to `notForMashups`.
+
+Bluff has its own list of over 170 prompts, `bluffPrompts` in the same file. They work best at 2 to 6 words, drawable but open to other readings. The host's own words can be used as prompts too.
 
 ## Contributing
 This is a learning project demonstrating real-time multiplayer game development with WebSockets. Feel free to fork and extend it with new features!

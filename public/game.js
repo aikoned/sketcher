@@ -139,6 +139,7 @@ const colorPicker = document.getElementById('colorPicker');
 const colorButtons = document.querySelectorAll('.color-btn');
 const brushSize = document.getElementById('brushSize');
 const brushSizeValue = document.getElementById('brushSizeValue');
+const doneDrawingBtn = document.getElementById('doneDrawingBtn'); // Bluff only
 const clearCanvasBtn = document.getElementById('clearCanvasBtn');
 const eraserBtn = document.getElementById('eraserBtn');
 const penBtn = document.getElementById('penBtn');
@@ -561,6 +562,10 @@ function showMode(id) {
         element.classList.toggle('hidden', !currentMode.settings.includes(element.dataset.setting));
     }
     if (tabWords.classList.contains('hidden')) showTab(tabGame);
+    document.getElementById('customWordsLabel').textContent = currentMode.titles ? 'Your own strange titles to draw (optional)' : 'Your own words (optional)';
+    document.getElementById('chatHeading').textContent = currentMode.titles ? 'Chat' : 'Guesses and chat';
+    updateCustomWordsWarning();
+    updateGameLength();
     updateStartState();
 }
 
@@ -653,6 +658,7 @@ const CUSTOM_WORDS_PLACEHOLDER = customWordsInput.placeholder;
 function updateGameLength() {
     const players = currentPlayers.filter(p => !p.disconnected).length;
     const inPairs = currentMode !== null && currentMode.artists === 2;
+    const afterDrawing = (currentMode && currentMode.afterDrawing) || 0;
     const { rounds, drawTime } = basicSettings();
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
     if (players < 2) {
@@ -661,7 +667,7 @@ function updateGameLength() {
     }
     const drawings = inPairs ? Math.ceil(players / 2) : players; // Each round
     const turns = drawings * rounds;
-    const minutes = Math.max(1, Math.round(turns * (drawTime + TURN_BREAK_SECONDS) / 60));
+    const minutes = Math.max(1, Math.round(turns * (drawTime + afterDrawing + TURN_BREAK_SECONDS) / 60));
     gameLength.textContent = `${plural(drawings, inPairs ? 'pair' : 'player')} × ${plural(rounds, 'round')} = ${plural(turns, 'turn')}, about ${minutes} min`;
 }
 
@@ -990,7 +996,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (key === 'enter' && !gameScreen.classList.contains('hidden') && !e.target.closest('button, [role="button"]')) {
         e.preventDefault();
-        unifiedInput.focus();
+        if (!Bluff.focus()) unifiedInput.focus();
         return;
     }
     if (!isSketcher || isChoosing) return; // A partner without the pen can get their tools ready
@@ -1103,7 +1109,7 @@ customWordsInput.addEventListener('input', updateCustomWordsWarning);
 useCustomWordsOnly.addEventListener('change', saveCustomWords);
 
 function saveCustomWords() {
-    if (!isHost) return;
+    if (!isHost || areWordsHidden) return;
     // Confirmed by customWordsUpdated
     socket.emit('updateCustomWords', {
         words: customWordsInput.value.split('\n'),
@@ -1114,16 +1120,19 @@ function saveCustomWords() {
 }
 
 // "Only custom words" has no effect until there are enough of them: say so
+let checkedWords = { text: '', count: 0 }; // How many of the words in the field the server counted
 function updateCustomWordsWarning(savedWords) {
-    const typed = customWordsInput.value.split('\n').map(w => w.trim().toLowerCase()).filter(Boolean);
+    const text = customWordsInput.value;
+    const typed = text.split('\n').map(w => w.trim().toLowerCase()).filter(Boolean);
     // The server knows better which words count as the same
-    const count = Array.isArray(savedWords) ? savedWords.length : new Set(typed).size;
+    if (Array.isArray(savedWords)) checkedWords = { text, count: savedWords.length };
+    const count = checkedWords.text === text ? checkedWords.count : new Set(typed).size;
     const missing = MIN_CUSTOM_WORDS - count;
     const missingSingles = MIN_MASHUP_WORDS - new Set(typed.filter(word => /^[\p{L}\p{M}\p{N}]{2,}$/u.test(word))).size;
     let warning = '';
     if (missing > 0) {
-        warning = `Add ${missing} more ${missing === 1 ? 'word' : 'words'} to play with only your own. Until then the word packs are used too.`;
-    } else if (missingSingles > 0 && mashupsInput.value !== 'off') {
+        warning = `Add ${missing} more ${missing === 1 ? 'word' : 'words'} to play with only your own. Until then ${currentMode && currentMode.titles ? 'ours' : 'the word packs'} are used too.`;
+    } else if (missingSingles > 0 && mashupsInput.value !== 'off' && currentMode && currentMode.settings.includes('mashups')) {
         warning = `Mash-ups need ${missingSingles} more single ${missingSingles === 1 ? 'word' : 'words'}, like Penguin. Until then there won't be any.`;
     }
     const show = isHost && useCustomWordsOnly.checked && warning !== '';
@@ -1419,6 +1428,21 @@ if (backToLobbyBtn) {
 }
 
 // Handle return to lobby broadcast from server
+// A new host had to wait for these while a word on the list could be the title they had to find
+socket.on('customWords', (data) => {
+    if (!areWordsHidden) return;
+    showCustomWords(data.words);
+    saveHostSettings();
+});
+
+let areWordsHidden = false;
+
+function showCustomWords(words) {
+    areWordsHidden = words === null;
+    customWordsInput.value = areWordsHidden ? '' : words.join('\n');
+    customWordsInput.placeholder = areWordsHidden ? 'Hidden until the game is over: one of them may be the real title' : CUSTOM_WORDS_PLACEHOLDER;
+}
+
 socket.on('returnedToLobby', () => {
     resetRoundState();
     showLobby();
@@ -2427,8 +2451,9 @@ function currentTitle() {
     const isShown = screen => !screen.classList.contains('hidden');
     if (isShown(topicSelectionScreen)) return `${canPick ? 'Your turn! Pick a word' : 'Get ready to draw'} - Sketcher`;
     if (isShown(gameScreen)) {
+        if (Bluff.phase()) return `${timerDisplay.textContent} ${Bluff.tabTitle()} - Sketcher`.trim();
         if (!timerInterval || isChoosing) return `${currentSketcherName} ${isOrAre()} choosing - Sketcher`;
-        return `${timerDisplay.textContent} ${canDraw ? 'Draw!' : isSketcher ? 'Your pen soon' : canGuess ? 'Guess the word' : 'You got it'} - Sketcher`;
+        return `${timerDisplay.textContent} ${canDraw ? 'Draw!' : isSketcher ? 'Your pen soon' : makesTitles() ? 'Watch the drawing' : canGuess ? 'Guess the word' : 'You got it'} - Sketcher`;
     }
     if (isShown(roundEndScreen)) return 'Turn over - Sketcher';
     if (isShown(gameEndScreen)) return 'Game over - Sketcher';
@@ -2564,6 +2589,10 @@ function resetRoundState() {
     mashupBadge.classList.add('hidden');
     Sabotage.clear();
     Gallery.close();
+    Bluff.close();
+    doneDrawingBtn.classList.add('hidden');
+    if (unifiedInput) unifiedInput.disabled = false;
+    sendUnifiedBtn.disabled = false;
 }
 
 // Timer. Runs towards a deadline, so throttled background tabs don't fall behind.
@@ -2574,6 +2603,7 @@ let isChoosing = false; // The clock is counting down the choice of a word, not 
 function startTimer(seconds) {
     clearInterval(timerInterval);
     displayedSeconds = null;
+    timerDisplay.dataset.full = seconds; // For the ring around it: see ui-fx.js
     timerInterval = setInterval(updateTimerDisplay, 200);
     syncTimer(seconds);
 }
@@ -2685,6 +2715,7 @@ function updatePlayersScores(players) {
         nameSpan.textContent = `${player.name}: ${player.score} pts`;
         li.appendChild(nameSpan);
         li.classList.toggle('is-away', player.disconnected);
+        li.classList.toggle('is-ready', Boolean(player.isReady));
         li.dataset.playerId = player.id;
         setAvatar(li, player);
         
@@ -2896,6 +2927,7 @@ socket.on('playerLeft', (data) => {
 
 function showWordPackInfo(difficulties, categories) {
     if (!wordPackInfo) return;
+    wordPackInfo.classList.toggle('hidden', currentMode !== null && !currentMode.settings.includes('packs'));
     const label = value => [...wordPackToggleBtns].find(btn => btn.dataset.value === value).textContent;
     const list = values => values.map(label).join(', ');
     wordPackInfo.innerHTML = `<strong>Difficulty:</strong> ${list(difficulties)}<br><strong>Categories:</strong> ${list(categories)}`;
@@ -3030,10 +3062,12 @@ socket.on('topicSelected', (data) => {
 function showDrawingPhase(topic, wordHint, secondsLeft) {
     isChoosing = false;
     canDraw = isSketcher && hasPen();
-    canGuess = !isSketcher && !hasGuessedCorrectly;
+    canGuess = !isSketcher && !hasGuessedCorrectly && !makesTitles();
+    doneDrawingBtn.classList.toggle('hidden', !isSketcher || !makesTitles());
     drawingTools.classList.toggle('hidden', !isSketcher);
     
     if (isSketcher) {
+        ownTopic = topic;
         if (pen) {
             shownPenSeconds = null;
             renderPen();
@@ -3044,7 +3078,10 @@ function showDrawingPhase(topic, wordHint, secondsLeft) {
         if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
     } else {
         currentSketcherInfo.textContent = `${currentSketcherName} ${isOrAre()} drawing...`;
-        if (hasGuessedCorrectly) {
+        if (makesTitles()) {
+            showTopic('', 'Get a fake title ready!');
+            if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
+        } else if (hasGuessedCorrectly) {
             showGuessedTopic(topic);
             if (unifiedInput) unifiedInput.placeholder = 'You guessed correctly! Chat only now.';
         } else {
@@ -3057,6 +3094,76 @@ function showDrawingPhase(topic, wordHint, secondsLeft) {
     showScreen(gameScreen);
     if (canGuess && hasKeyboard && !document.querySelector('dialog[open]')) unifiedInput.focus();
 }
+
+// Bluff: nobody guesses. The others make up titles once the drawing is done: see bluff.js
+const makesTitles = () => currentMode !== null && Boolean(currentMode.titles);
+
+doneDrawingBtn.addEventListener('click', () => {
+    if (!canDraw) return;
+    finishStroke();
+    socket.emit('finishDrawing');
+});
+
+let ownTopic = ''; // What we are drawing
+
+socket.on('titlePhase', (data) => {
+    playSound(data.phase === 'writing' ? 'roundStart' : 'reaction');
+    showTitlePhase(data);
+});
+
+function showTitlePhase(data) {
+    isChoosing = false;
+    canDraw = false;
+    canGuess = false;
+    // Whatever we drew too late has not arrived
+    activeStroke = null;
+    clearTimeout(strokeBatchTimeout);
+    strokeBatchTimeout = null;
+    strokeBatch = [];
+    clearPreview();
+    updateBrushCursor();
+    if (drawingHistory.length > data.drawn) setDrawing(drawingHistory.slice(0, data.drawn));
+    else if (drawingHistory.length < data.drawn) socket.emit('requestGameStateResync');
+    
+    drawingTools.classList.add('hidden');
+    doneDrawingBtn.classList.add('hidden');
+    setThrowsLeft(null);
+    ThrowLayer.clear();
+    
+    setPlayers(data.players);
+    const isNew = Bluff.phase() !== data.phase;
+    Bluff.show(data, isSketcher);
+    if (data.phase !== 'reveal' || isNew) {
+        const { info, text } = Bluff.headline(ownTopic);
+        if (data.phase !== 'reveal' || data.reveal.elapsed < 1000) {
+            currentSketcherInfo.textContent = info;
+            showTopic('', text);
+        }
+    }
+    
+    const isSilent = isSketcher && data.phase !== 'reveal';
+    unifiedInput.disabled = isSilent;
+    sendUnifiedBtn.disabled = isSilent;
+    unifiedInput.placeholder = isSilent ? 'Shh! No hints now' : 'Type a message...';
+    
+    if (data.phase === 'reveal') stopTimer();
+    else startTimer(data.secondsLeft);
+    showScreen(gameScreen);
+    if (isNew && hasKeyboard && !unifiedInput.value && !document.querySelector('dialog[open]')) Bluff.focus();
+}
+
+socket.on('titleAccepted', Bluff.setTitle);
+socket.on('titleRejected', Bluff.refuse);
+socket.on('titleVoteCounted', (data) => {
+    Bluff.setVote(data.id);
+    playSound('reaction');
+});
+socket.on('titleRemoved', (data) => Bluff.remove(data.id));
+socket.on('titleProgress', (data) => {
+    setPlayers(data.players);
+    Bluff.setWaiting(data.waitingFor);
+});
+socket.on('fakeHidden', (data) => Gallery.hideFake(data.id));
 
 // Who gets the pen first
 function announcePen() {
@@ -3125,6 +3232,11 @@ socket.on('roundEnded', (data) => {
     }
     
     revealedTopic.textContent = topic;
+    document.getElementById('revealLabel').textContent = makesTitles() ? 'The real title was' : 'The word was';
+    const fake = data.bestFake;
+    const fakeLine = document.getElementById('revealedFake');
+    fakeLine.textContent = fake ? `Best fake: “${fake.title}” by ${fake.by}, fooled ${fake.fooled}` : '';
+    fakeLine.classList.toggle('hidden', !fake);
     revealedTopic.classList.toggle('long', topic.length > 18);
     revealedMashup.classList.toggle('hidden', !data.isMashup);
     showScoreRows(finalScoresList, data.scores, data.scores);
@@ -3181,6 +3293,7 @@ function showGameEndScreen(scores, topic) {
     
     const gameEndTopic = document.getElementById('gameEndTopic');
     if (gameEndTopic) gameEndTopic.textContent = topic;
+    document.getElementById('gameEndLabel').textContent = makesTitles() ? 'The last title was' : 'The final word was';
     
     showScreen(gameEndScreen);
 }
@@ -3225,7 +3338,7 @@ socket.on('rejoinSuccess', (data) => {
     clearInviteFromUrl();
     setModes(data.modes);
     applySettingsFromServer(data.settings);
-    if (data.customWords) customWordsInput.value = data.customWords.join('\n');
+    if (data.customWords !== undefined) showCustomWords(data.customWords);
     
     resetRoundState();
     currentPlayers = data.players;
@@ -3257,7 +3370,12 @@ function applyRoundState(data) {
         currentSketcherName = data.sketcherName;
         setPen(data.pen);
         // Our own canvas is ahead of the server's while we are drawing on it
-        if (!canDraw) setDrawing(data.drawingData);
+        if (!canDraw || data.titles) setDrawing(data.drawingData);
+        if (data.titles) {
+            ownTopic = data.currentTopic;
+            showTitlePhase(data.titles);
+            return;
+        }
         showDrawingPhase(data.currentTopic, data.wordHint, data.drawTimeRemaining);
         updateUndoButtons();
         setThrowsLeft(data.throwsLeft);
@@ -3319,8 +3437,7 @@ socket.on('leftLobby', () => {
 
 socket.on('becameHost', (data) => {
     isHost = true;
-    customWordsInput.value = data.customWords.join('\n');
-    customWordsInput.placeholder = CUSTOM_WORDS_PLACEHOLDER;
+    showCustomWords(data.customWords);
     updateHostControls();
     addGameMessage('You are now the host!', 'info');
 });
@@ -3446,7 +3563,7 @@ socket.on('playerReconnected', (data) => {
 
 // Fault tolerance: Handle full game state resync
 socket.on('gameStateResync', (data) => {
-    if (data.gameState !== 'choosing' && data.gameState !== 'drawing') return;
+    if (data.gameState !== 'choosing' && data.gameState !== 'drawing' && !data.titles) return;
     applyRoundState(data);
     addGameMessage('Game state synced with server', 'info');
 });

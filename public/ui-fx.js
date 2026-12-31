@@ -295,15 +295,17 @@
         lastHint = chars.join('');
     });
 
-    // Clock ring: full at the largest time seen since the clock was last empty
+    // Clock ring: full at the time it started with, or the largest seen since
     const timer = $('timerDisplay');
     let fullTime = 0;
+    let started = ''; // The start that fullTime belongs to
     watch(timer, TEXT, () => {
         const clock = timer.closest('.clock');
         const match = /(\d+):(\d+)/.exec(timer.textContent);
-        if (!match) fullTime = 0;
+        if (!match || timer.dataset.full !== started) fullTime = 0;
+        started = timer.dataset.full;
         const seconds = match ? match[1] * 60 + Number(match[2]) : 0;
-        fullTime = Math.max(fullTime, seconds);
+        fullTime = Math.max(fullTime, seconds, match ? Math.ceil(Number(timer.dataset.full)) || 0 : 0);
         if (clock) clock.style.setProperty('--p', fullTime ? seconds / fullTime : 1);
     });
 
@@ -454,6 +456,14 @@
             });
         }
         lastWin = win;
+    });
+
+    // The real title comes out (Bluff)
+    let truthShown = false;
+    watch($('titlePanel'), CLASS, panel => {
+        const isOut = panel.classList.contains('has-truth');
+        if (isOut && !truthShown) burstAt(panel.querySelector('.is-real'), 80, 18);
+        truthShown = isOut;
     });
 
     /* Round end and podium ------------------------------------------------ */

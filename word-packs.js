@@ -234,4 +234,43 @@ const mashupWords = Object.fromEntries(MASHUP_CATEGORIES.map((category) => [
     [...wordPacks[category].easy, ...wordPacks[category].medium].filter((word) => /^\w+$/.test(word) && !notForMashups.has(word))
 ]));
 
-module.exports = { wordPacks, wordAliases, mashupWords };
+// Bluff: strange titles to draw, which the others then make up fakes for. Each should be drawable but
+// leave room for doubt: 2 to 6 words, without "A" or "The" in front, and in the plain style players
+// write in (only the first letter is a capital, so no names).
+const bluffPrompts = list(`Penguin with a secret, Nervous sandwich, Grandma's first moonwalk, Haunted washing machine, Snail in a hurry,
+    Cactus who needs a hug, Ghost afraid of the dark, Lonely left sock, Octopus late for work, Potato on a throne,
+    Shark at the dentist, Wizard with no ideas, Jealous toaster, Cow learning to fly, Banana in disguise,
+    Robot's day off, Moon taking a nap, Fish who hates water, Dramatic onion, Vampire at the beach,
+    Giraffe in a tiny car, Snowman's summer holiday, Angry cloud, Pirate lost in a supermarket, Bee with a broken heart,
+    Dinosaur's birthday party, Umbrella that loves the rain, Frog in a job interview, Suspicious cupcake, Chicken with big plans,
+    World's worst haircut, Dog who runs the office, Tree with cold feet, Zombie on a diet, Astronaut who forgot something,
+    Spider knitting a jumper, Tired superhero, Unicorn in a traffic jam, Egg having second thoughts, Bear stuck in a doorway,
+    Teapot with a temper, Mermaid riding a bicycle, Volcano with hiccups, Invisible cat, Clown on a bad morning,
+    Worm at a fancy dinner, Goose stealing a wallet, Dragon with a cough, Homework eating a dog, King of the bathtub,
+    Seagull with a master plan, Broccoli's revenge, Shy firework, Caveman's first phone call, Alien ordering takeaway,
+    Bored lighthouse keeper, Hamster lifting weights, Pillow fight gone wrong, Mummy running out of paper, Owl who can't stay awake,
+    Sheep counting people, Pancake falling in love, Elephant hiding badly, Scarecrow making new friends, Knight scared of a mouse,
+    Cheese on the run, Baby driving a bus, Turtle breaking a record, Sun wearing sunglasses, Monster under a tiny bed,
+    Cat judging a talent show, Pigeon with a parachute, Nobody came to the party, Ice cream's last day, Mosquito's favourite restaurant,
+    Singing cactus, Two ducks arguing, Magician's terrible trick, Fridge full of secrets, Monkey fixing a computer,
+    Carrot meeting a snowman, Sleepwalking chef, Goldfish with a bucket list, Llama at a wedding, Pizza's worst nightmare,
+    Upside down house, Bat afraid of heights, Grandpa's secret rocket, Skeleton trying on clothes, Whale in a paddling pool,
+    Hedgehog at a balloon party, Lazy tornado, Gnome planning an escape, Queen of the pigeons, Yeti on a sun lounger,
+    Broken time machine, Crab playing the drums, Library of forbidden snacks, Loneliest toilet on earth, Mouse with a loud voice,
+    Sausage dog traffic jam, Tooth fairy caught in action, Cloud on a leash, Squirrel guarding treasure, Kangaroo delivering post,
+    Lobster at a swimming lesson, Accidental haircut, Dancing with a mop, Ninja in a noisy jacket, Crocodile's spa day,
+    Cookie facing its fears, Robot learning to cry, Camel in the snow, Tiny giant, Wolf in a woolly jumper,
+    Homesick alien, Bus full of owls, Farmer growing shoes, Rainbow with one colour, Parrot who knows too much,
+    Piano falling upstairs, Grumpy fairy, Bull in a yoga class, Moose in the elevator, Marshmallow near a campfire,
+    Fox running a hen hotel, Planet with a moustache, Ghost's first selfie, Burglar who left a tip, Sloth winning a race,
+    Mountain with a runny nose, Plumber's underwater dream, Kite chasing a child, Panda painting itself, Shadow with its own plans,
+    Butter on a slide, Rhino on a tightrope, Princess of the swamp, Hiccups in the library, Flamingo with a bad knee,
+    Lost in a giant sandwich, Surprise in the soup, Cat's secret second home, Noodle rescue mission, Worst seat in the cinema,
+    Museum of lost socks, Bed that ran away, Beaver's dream home, Opera for one frog, Ladder to nowhere,
+    Dentist for dragons, Walrus with toothache, Tea party on the moon, Hippo doing ballet, Nap in a dangerous place,
+    Detective with no clues, Witch with a flat broom, Avocado's midlife crisis, Peacock having a bad day, Emergency banana,
+    Raccoon's midnight feast, Letter from a fish, Mushroom with a tiny door, Bath time for a robot, Lamp who sees everything,
+    Swan pretending to be normal, Escape from the cutlery drawer, Slightly evil bunny, Very important rock, Hot dog on holiday,
+    Snake tying itself in knots, Santa's summer job, Donkey with stage fright, Last biscuit on earth`);
+
+module.exports = { wordPacks, wordAliases, mashupWords, bluffPrompts };
