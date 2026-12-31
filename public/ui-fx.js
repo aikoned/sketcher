@@ -458,11 +458,11 @@
         lastWin = win;
     });
 
-    // The real title comes out (Bluff)
+    // The real title comes out (Bluff), or the impostor was caught
     let truthShown = false;
     watch($('titlePanel'), CLASS, panel => {
         const isOut = panel.classList.contains('has-truth');
-        if (isOut && !truthShown) burstAt(panel.querySelector('.is-real'), 80, 18);
+        if (isOut && !truthShown) burstAt(panel.querySelector('.is-real, .is-culprit'), 80, 18);
         truthShown = isOut;
     });
 

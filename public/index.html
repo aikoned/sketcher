@@ -127,7 +127,7 @@
                     <div id="modePicker" class="mode-picker hidden" role="radiogroup" aria-label="Game mode"></div>
                     <div class="settings-row">
                         <div class="setting-group" data-setting="rounds">
-                            <label for="roundsInput">Rounds</label>
+                            <label for="roundsInput" id="roundsLabel">Rounds</label>
                             <div class="stepper"><button type="button" class="step-btn" data-step-for="roundsInput" data-step="-1" aria-label="Less">−</button><input type="number" id="roundsInput" min="1" max="10" value="2" step="1"><button type="button" class="step-btn" data-step-for="roundsInput" data-step="1" aria-label="More">+</button></div>
                         </div>
                         <div class="setting-group" data-setting="drawTime">
@@ -227,6 +227,7 @@
         <div id="topicSelectionScreen" class="screen hidden">
             <h2 id="topicHeading" class="shout" aria-live="polite">Your turn! Pick a card</h2>
             <div id="topicChoices" class="topic-choices"></div>
+            <p id="roleNote" class="role-note hidden"></p>
             <p id="topicCountdown" class="topic-countdown hidden" role="timer"></p>
         </div>
 
@@ -334,7 +335,7 @@
                     </div>
                 </div>
 
-                <!-- Bluff: writing titles, voting and the reveal. See bluff.js -->
+                <!-- Bluff: writing titles, voting and the reveal. See bluff.js. Impostor: the same, see impostor.js -->
                 <section id="titlePanel" class="title-panel panel hidden" aria-labelledby="titleHeading">
                     <div class="title-head">
                         <h3 id="titleHeading"></h3>
@@ -480,6 +481,7 @@
             <div><dt>Classic</dt><dd>One draws, everyone else guesses.</dd></div>
             <div><dt>Tag Team</dt><dd>Two share a drawing and swap the pen every 10 seconds. Undo and clear only touch what you just drew.</dd></div>
             <div><dt>Bluff</dt><dd>The artist draws a strange title. The others make up fakes, then vote for the real one: 100 for finding it, 75 for each player you fool. Write the real title by accident and you get the 100 at once. The artist gets 50 per finder, but nothing if everybody or nobody finds it.</dd></div>
+            <div><dt>Impostor</dt><dd>Everyone adds a few lines to one drawing, but one of you doesn't know the word. Then vote: 100 for spotting the impostor. They get 200 for getting away, or 100 for naming the word once caught.</dd></div>
         </dl>
         <h3>Twists</h3>
         <dl class="how-modes">
@@ -574,6 +576,7 @@
     <script src="sabotage.js"></script>
     <script src="gallery.js"></script>
     <script src="bluff.js"></script>
+    <script src="impostor.js"></script>
     <script src="game.js"></script>
     <script src="ui-fx.js"></script>
     <script src="avatar-picker.js"></script>

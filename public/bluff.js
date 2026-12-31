@@ -154,6 +154,7 @@ const Bluff = (() => {
 
     $('titleForm').addEventListener('submit', (e) => {
         e.preventDefault();
+        if (!isOpen()) return; // The panel is also used by impostor.js
         const title = $('titleInput').value.trim();
         if (title) socket.emit('submitTitle', { title });
         else shake($('titleInput'));

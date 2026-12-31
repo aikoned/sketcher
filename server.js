@@ -69,6 +69,15 @@ const MAX_TITLE_TRIES = 4; // Per turn, accepted or not
 const MIN_TITLES = 3; // To choose from. The house fills the gaps
 const HOUSE_NAME = 'The house';
 
+// Impostor
+const IMPOSTOR_POINTS = { spotted: 100, escaped: 200, stolen: 100 }; // Voting for the impostor; the impostor, for getting away; or for guessing the word once caught
+const EVERYONE = 1000; // As a number of artists
+const TWO_LAPS_UP_TO = 8; // Players in bigger groups have the pen once instead of twice
+const GROUP_BRUSH = 14; // The thickest line, so that nobody covers what the others drew
+// One for each player, to tell afterwards who drew what
+const GROUP_COLORS = ['#E6194B', '#1F77FF', '#1E9E3E', '#FF8C00', '#9B30D9', '#00A6A6', '#F032A6', '#8B4513', '#000000', '#B8A100', '#7A7A7A', '#7FBF00',
+    '#000080', '#FF9A8A', '#800000', '#66B2FF'];
+
 const MAX_TIED_WINNERS = 3; // Shown per award
 
 const DIFFICULTIES = ['easy', 'medium', 'hard'];
@@ -91,6 +100,11 @@ const TITLE_VOTE_SECONDS = secondsFromEnv('TITLE_VOTE_SECONDS', 20); // Bluff: t
 const REVEAL_SECONDS = secondsFromEnv('REVEAL_SECONDS', 11.5); // Bluff: the most a reveal takes
 const PEN_SECONDS = secondsFromEnv('PEN_SECONDS', 10); // Tag Team: how long each partner draws at a time
 const MIN_PEN_SECONDS = Math.min(3, PEN_SECONDS); // No swap that leaves less of the turn than this
+const ROLE_SECONDS = secondsFromEnv('ROLE_SECONDS', 6); // Impostor: to read your card
+const GO_SECONDS = secondsFromEnv('GO_SECONDS', 8); // Impostor: how long each player draws at a time
+const ACCUSE_SECONDS = secondsFromEnv('ACCUSE_SECONDS', 40); // Impostor: to talk it over and vote
+const LAST_GUESS_SECONDS = secondsFromEnv('LAST_GUESS_SECONDS', 20); // Impostor: for the one who was caught
+const UNMASK_SECONDS = secondsFromEnv('UNMASK_SECONDS', 9); // Impostor: the result
 const PEN_GRACE_MS = 1000; // For the last of a stroke to arrive once the pen is called back
 
 const ARTIST_RETURN_SECONDS = secondsFromEnv('ARTIST_RETURN_SECONDS', 8); // A drawing waits this long for an artist who dropped
@@ -109,10 +123,13 @@ const PAIRING_ATTEMPTS = 300; // Random ways to pair players up, of which the be
 // Game modes, in the order the lobby shows them. Players only see a picker once there are two.
 //   minPlayers   needed to start a game
 //   minToContinue  the game ends when fewer are left
-//   artists      how many draw together in a turn. Two swap the pen: see "Artists and the pen"
+//   artists      how many draw together in a turn, at most. They take turns with the pen: see "Artists and the pen"
 //   titles       nobody guesses. After the drawing the others make up titles for it and vote for the
 //                one they think is real: see "Titles". Topics come from a list of their own
-//   afterDrawing  seconds a turn goes on after the drawing, for the lobby's estimate
+//   impostor     everyone draws the same thing, except for one who isn't told what it is: see "The
+//                impostor". A round is one drawing
+//   goSeconds, twoLapsUpTo  how long and how often each of them has the pen, for the same estimate
+//   afterDrawing  seconds a turn goes on besides the drawing, for the lobby's estimate
 //   settings     the lobby settings that apply: keys of lobbySettings(), plus 'packs' for the word
 //                packs and 'words' for custom words. The lobby hides the others and applies() turns
 //                them off.
@@ -142,6 +159,18 @@ const GAME_MODES = {
         titles: true,
         afterDrawing: Math.round(WRITE_SECONDS + TITLE_VOTE_SECONDS + REVEAL_SECONDS),
         settings: ['rounds', 'drawTime', 'throwStuff', 'words']
+    },
+    impostor: {
+        name: 'Impostor',
+        blurb: 'You all draw the same thing, but one of you is faking it',
+        minPlayers: 4,
+        minToContinue: 3,
+        artists: EVERYONE,
+        impostor: true,
+        goSeconds: GO_SECONDS,
+        twoLapsUpTo: TWO_LAPS_UP_TO,
+        afterDrawing: Math.round(ROLE_SECONDS + ACCUSE_SECONDS + UNMASK_SECONDS),
+        settings: ['rounds', 'packs', 'words']
     }
 };
 if (process.env.TEST_MODE) {
@@ -151,6 +180,8 @@ if (process.env.TEST_MODE) {
 const DEFAULT_MODE = 'classic';
 const publicModes = Object.entries(GAME_MODES).map(([id, mode]) => ({ id, ...mode }));
 const modeOf = lobby => GAME_MODES[lobby.mode];
+const isImpostorMode = lobby => Boolean(modeOf(lobby).impostor);
+const hasGuessers = lobby => !modeOf(lobby).titles && !isImpostorMode(lobby);
 const applies = (lobby, setting) => modeOf(lobby).settings.includes(setting);
 
 // Fisher-Yates shuffle, in place
@@ -244,6 +275,8 @@ function createLobby(lobbyId, hostId) {
         tookPart: new Set(), // Artists who were there for some of the drawing
         pen: null, // While drawing: { holder, from, stint, swapsAt, isChanging }. See givePen()
         penTimer: null,
+        penQueue: null, // Impostor: who has the pen after this, in order
+        impostorRound: null, // Impostor: see newImpostorRound()
         currentTopic: null,
         answer: null, // What guesses are checked against: see answerFor()
         topicChoices: [],
@@ -276,6 +309,9 @@ function createLobby(lobbyId, hostId) {
         bluffs: new Map(), // Player -> how many players their titles fooled
         truths: new Map(), // Player -> how many real titles they found
         gullible: new Map(), // Player -> how often they were fooled
+        escapes: new Map(), // Impostor: player -> how often they got away with it
+        catches: new Map(), // Player -> how often they voted for the impostor
+        blames: new Map(), // Player -> votes against them while they were innocent
         // Game settings
         mode: DEFAULT_MODE,
         totalRounds: DEFAULT_ROUNDS, // In one round every player draws once
@@ -357,11 +393,12 @@ function lobbyDoodles(lobby) {
         .map(p => [p.avatar, p.doodle]));
 }
 
-// This game, for modes where two draw together
+// This game, for modes where players draw together
 function freshPairingStats() {
     return {
         partners: new Map(), // Player -> turns drawn with them
         fillIns: 0, // Extra turns as the partner of the last one left
+        timesImpostor: 0,
         timesPicked: 0, // Words picked
         lastColor: '#000000' // Of their latest stroke before they passed the pen on
     };
@@ -451,23 +488,27 @@ function applyGameSettings(lobby, data) {
 }
 
 function isTurnActive(lobby) {
-    return lobby.gameState === 'choosing' || lobby.gameState === 'drawing' || isTitlePhase(lobby);
+    return lobby.gameState === 'choosing' || lobby.gameState === 'drawing' || isTitlePhase(lobby) || isImpostorPhase(lobby);
 }
 
 // Artists and the pen. A turn has one artist or more, depending on the mode. All of them know the
-// word and none of them guess; only the one with the pen can change the drawing. With one artist
+// word (except for an impostor: ask knowsWord()) and none of them guess; only the one with the pen can change the drawing. With one artist
 // the pen never moves.
 const isArtist = (lobby, player) => isTurnActive(lobby) && lobby.artists.includes(player);
 const hasPen = (lobby, player) => lobby.gameState === 'drawing' && lobby.pen.holder === player;
 const isPresent = (lobby, player) => lobby.players.get(player.id) === player && !player.disconnected;
 const presentArtists = lobby => lobby.artists.filter(player => isPresent(lobby, player));
 const joinNames = players => players.map(player => player.name).join(' & ');
+const artistNames = players => (players.length > 2 ? 'Everyone' : joinNames(players));
 
 // Whose work the drawing is: not someone who dropped before it was started and never came back
 const creditedArtists = lobby => (lobby.gameState === 'choosing' ? lobby.artists : lobby.artists.filter(p => lobby.tookPart.has(p)));
 
 // Who gets the pen next, if there is anyone
-const nextWithPen = lobby => presentArtists(lobby).find(player => player !== lobby.pen.holder) || null;
+function nextWithPen(lobby) {
+    if (lobby.penQueue) return lobby.penQueue.find(player => isPresent(lobby, player)) || null;
+    return presentArtists(lobby).find(player => player !== lobby.pen.holder) || null;
+}
 
 // Hand over the pen. Undo, redo and Clear only reach back to this moment (pen.from), so partners
 // can't wipe each other's work.
@@ -492,9 +533,11 @@ function planPenSwap(lobby) {
     lobby.penTimer = null;
     lobby.pen.swapsAt = 0;
     lobby.pen.isChanging = false;
-    if (!nextWithPen(lobby) || drawTimeRemaining(lobby) < PEN_SECONDS + MIN_PEN_SECONDS) return;
-    lobby.pen.swapsAt = Date.now() + PEN_SECONDS * 1000;
-    lobby.penTimer = setTimeout(() => callPenBack(lobby), PEN_SECONDS * 1000);
+    // In a queue everyone's time is limited, the last one's too
+    if (!lobby.penQueue && (!nextWithPen(lobby) || drawTimeRemaining(lobby) < PEN_SECONDS + MIN_PEN_SECONDS)) return;
+    const seconds = lobby.penQueue ? GO_SECONDS : PEN_SECONDS;
+    lobby.pen.swapsAt = Date.now() + seconds * 1000;
+    lobby.penTimer = setTimeout(() => callPenBack(lobby), seconds * 1000);
 }
 
 // Time to swap. The holder finishes their stroke, sends what is left of it and answers "penDown".
@@ -509,7 +552,13 @@ function swapPen(lobby, isOverdue = false) {
     const { holder, from } = lobby.pen;
     // No answer in time: whatever is still on its way is lost, so their canvas has to follow ours
     if (isOverdue) io.to(holder.id).emit('drawingResync', { from, actions: lobby.drawingData.slice(from) });
-    givePen(lobby, nextWithPen(lobby));
+    const next = nextWithPen(lobby);
+    if (!next) {
+        finishDrawing(lobby); // The queue is empty
+        return;
+    }
+    if (lobby.penQueue) lobby.penQueue.splice(0, lobby.penQueue.indexOf(next) + 1);
+    givePen(lobby, next);
     sendPen(lobby);
 }
 
@@ -522,7 +571,9 @@ function penStatus(lobby) {
         holderId: holder.id,
         nextId: next ? next.id : null,
         swapsInMs: swapsAt ? Math.max(0, swapsAt - Date.now()) : null,
-        from
+        from,
+        queue: lobby.penQueue && lobby.penQueue.filter(player => isPresent(lobby, player)).map(player => player.id),
+        colors: lobby.impostorRound && Object.fromEntries(lobby.artists.map(player => [player.id, groupColor(lobby, player)]))
     };
 }
 
@@ -543,7 +594,7 @@ function endAbandonedDrawing(lobby, player) {
 
 // An artist dropped or left. Whoever is still there carries on.
 function handleArtistGone(lobby, player) {
-    if (isTitlePhase(lobby)) return; // Their work is done
+    if (isTitlePhase(lobby) || isImpostorPhase(lobby)) return; // Their work is done
     const [remaining] = presentArtists(lobby);
     if (lobby.gameState === 'choosing') {
         if (!remaining) {
@@ -553,7 +604,7 @@ function handleArtistGone(lobby, player) {
         if (!lobby.players.has(player.id)) lobby.artists = lobby.artists.filter(p => p !== player);
         if (lobby.picker === player) {
             lobby.picker = remaining;
-            sendTopicChoices(lobby);
+            if (!isImpostorMode(lobby)) sendTopicChoices(lobby);
         }
         return;
     }
@@ -563,6 +614,15 @@ function handleArtistGone(lobby, player) {
         else if (!lobby.artistTimer) {
             lobby.artistTimer = setTimeout(() => endAbandonedDrawing(lobby, player), ARTIST_RETURN_SECONDS * 1000);
         }
+        return;
+    }
+    if (lobby.penQueue) {
+        if (lobby.pen.holder !== player) {
+            sendPen(lobby);
+            return;
+        }
+        if (lobby.drawingData.length <= lobby.pen.from) lobby.penQueue.push(player); // Their go is not lost if they return
+        swapPen(lobby);
         return;
     }
     if (lobby.pen.holder === player) givePen(lobby, remaining);
@@ -577,7 +637,9 @@ function handleArtistBack(lobby, player) {
     lobby.artistTimer = null;
     player.hasDrawn = true;
     lobby.tookPart.add(player);
-    if (!isPresent(lobby, lobby.pen.holder)) givePen(lobby, player); // Their partner had it, and is gone too
+    if (lobby.penQueue) {
+        if (!isPresent(lobby, lobby.pen.holder)) swapPen(lobby);
+    } else if (!isPresent(lobby, lobby.pen.holder)) givePen(lobby, player); // Their partner had it, and is gone too
     else if (!lobby.pen.swapsAt) planPenSwap(lobby);
 }
 
@@ -616,12 +678,12 @@ function startRound(lobby) {
 
 // What follows the current turn: another turn, a new round, or the end of the game
 function whatIsNext(lobby) {
-    if (waitingToDraw(lobby).length > 0) return 'turn';
+    if (isImpostorMode(lobby) ? lobby.turnInRound === 0 : waitingToDraw(lobby).length > 0) return 'turn';
     return lobby.currentRound < lobby.totalRounds ? 'round' : 'end';
 }
 
 // Someone who dropped may still be back for their turn before the break is over
-const isTurnOwed = lobby => [...lobby.players.values()].some(p => p.disconnected && !p.isAway && !p.hasDrawn);
+const isTurnOwed = lobby => !isImpostorMode(lobby) && [...lobby.players.values()].some(p => p.disconnected && !p.isAway && !p.hasDrawn);
 
 function advanceGame(lobby) {
     const next = whatIsNext(lobby);
@@ -635,7 +697,7 @@ function advanceGame(lobby) {
 
 // Position in the game, for the players' screens
 function roundProgress(lobby) {
-    const stillToDraw = waitingToDraw(lobby).filter(p => !isArtist(lobby, p)).length;
+    const stillToDraw = isImpostorMode(lobby) ? 0 : waitingToDraw(lobby).filter(p => !isArtist(lobby, p)).length;
     return {
         currentRound: lobby.currentRound,
         totalRounds: lobby.totalRounds,
@@ -679,6 +741,7 @@ function chooseFillIn(lobby, last) {
 
 // Remember who drew together
 function noteTeam(lobby) {
+    if (modeOf(lobby).artists !== 2) return;
     const [a, b] = creditedArtists(lobby);
     if (!b) return;
     a.partners.set(b, timesPaired(a, b) + 1);
@@ -688,7 +751,9 @@ function noteTeam(lobby) {
 function startTurn(lobby) {
     clearTurnTimers(lobby);
     
-    const artists = chooseArtists(lobby);
+    lobby.impostorRound = isImpostorMode(lobby) ? newImpostorRound(lobby) : null;
+    lobby.penQueue = null;
+    const artists = lobby.impostorRound ? lobby.impostorRound.order : chooseArtists(lobby);
     const fillIn = artists.find(p => p.hasDrawn);
     if (fillIn) fillIn.fillIns++;
     
@@ -696,12 +761,14 @@ function startTurn(lobby) {
     lobby.turnInRound++;
     lobby.gameState = 'choosing';
     lobby.artists = artists;
-    lobby.picker = artists.reduce((a, b) => (b.timesPicked < a.timesPicked ? b : a));
+    lobby.picker = lobby.impostorRound ? artists[0] : artists.reduce((a, b) => (b.timesPicked < a.timesPicked ? b : a));
     lobby.tookPart.clear();
     lobby.pen = null;
     lobby.currentTopic = null;
-    lobby.answer = null;
-    lobby.topicChoices = pickTopics(lobby);
+    // Nobody picks when one of the artists must not know. The others may chat from now on
+    lobby.answer = lobby.impostorRound ? answerFor(lobby.impostorRound.word) : null;
+    lobby.topicChoices = lobby.impostorRound ? [] : pickTopics(lobby);
+    lobby.mashups = lobby.impostorRound ? new Map() : lobby.mashups;
     lobby.nextTurnPaused = false;
     lobby.drawingData = [];
     lobby.undoneActions = [];
@@ -719,24 +786,27 @@ function startTurn(lobby) {
         player.throwsLeft = THROWS_PER_TURN;
     });
     
-    lobby.choiceDeadline = Date.now() + CHOICE_SECONDS * 1000;
+    const choiceTime = lobby.impostorRound ? ROLE_SECONDS : CHOICE_SECONDS;
+    lobby.choiceDeadline = Date.now() + choiceTime * 1000;
     lobby.choiceTimer = setTimeout(() => {
         const topics = lobby.topicChoices;
-        beginDrawing(lobby, topics[Math.floor(Math.random() * topics.length)], true);
-    }, CHOICE_SECONDS * 1000);
+        if (lobby.impostorRound) beginDrawing(lobby, lobby.impostorRound.word);
+        else beginDrawing(lobby, topics[Math.floor(Math.random() * topics.length)], true);
+    }, choiceTime * 1000);
     
     io.to(lobby.id).emit('roundStarted', {
         sketcherId: lobby.picker.id, // Picks the word; players[].isArtist says who draws
-        sketcherName: joinNames(lobby.artists),
+        sketcherName: artistNames(lobby.artists),
         gameState: lobby.gameState,
         ...roundProgress(lobby),
-        choiceTime: CHOICE_SECONDS,
+        choiceTime,
         players: publicPlayers(lobby),
         difficulties: lobby.selectedDifficulties,
         categories: lobby.selectedCategories
     });
     
-    sendTopicChoices(lobby);
+    if (lobby.impostorRound) lobby.artists.forEach(player => io.to(player.id).emit('role', roleFor(lobby, player)));
+    else sendTopicChoices(lobby);
 }
 
 // Only artists see the choices, and only one of them can pick
@@ -775,7 +845,11 @@ function beginDrawing(lobby, topic, autoPicked = false) {
     lobby.gameState = 'drawing';
     lobby.turnStartTime = Date.now();
     lobby.turnEndsAt = lobby.turnStartTime + lobby.drawTime * 1000;
-    lobby.currentHint = modeOf(lobby).titles ? '' : generateHint(topic, []); // Even its length is a secret there
+    lobby.currentHint = hasGuessers(lobby) ? generateHint(topic, []) : ''; // Even its length is a secret there
+    if (lobby.impostorRound) {
+        beginGroupDrawing(lobby);
+        return;
+    }
     givePen(lobby, lobby.picker);
     
     const artistIds = lobby.artists.map(p => p.id);
@@ -801,6 +875,7 @@ function beginDrawing(lobby, topic, autoPicked = false) {
 // Time is up, or there is nobody left to draw
 function finishDrawing(lobby) {
     if (modeOf(lobby).titles) startWriting(lobby);
+    else if (isImpostorMode(lobby)) startAccusing(lobby);
     else endTurn(lobby);
 }
 
@@ -861,6 +936,7 @@ function revealRandomLetter(lobby) {
 // Seconds left in the drawing phase (fractional)
 function drawTimeRemaining(lobby) {
     if (lobby.gameState !== 'drawing') return lobby.drawTime;
+    if (lobby.penQueue) return Math.max(0, (lobby.pen.swapsAt - Date.now()) / 1000); // Of this player's go
     return Math.max(0, (lobby.turnEndsAt - Date.now()) / 1000);
 }
 
@@ -914,7 +990,6 @@ function endTurn(lobby, forceEnd = false) {
         player.score += Math.round(lobby.guesses.length * 25 * pointsFactor(lobby));
     }
     
-    const { titles } = modeOf(lobby);
     const reveal = lobby.gameState === 'reveal' ? lobby.titleRound.reveal : null;
     if (reveal) settleTitles(lobby, reveal);
     
@@ -926,8 +1001,9 @@ function endTurn(lobby, forceEnd = false) {
             artists: artists,
             solved: lobby.guesses.length > 0,
             wrongGuesses: lobby.wrongGuessCount,
-            ranOut: !titles && drawTimeRemaining(lobby) < 1,
-            bestFake: reveal ? reveal.bestFake : null
+            ranOut: hasGuessers(lobby) && drawTimeRemaining(lobby) < 1,
+            bestFake: reveal ? reveal.bestFake : null,
+            impostor: impostorOutcome(lobby)
         });
     }
     clearSabotage(lobby);
@@ -936,9 +1012,10 @@ function endTurn(lobby, forceEnd = false) {
     lobby.lastTurnEnd = {
         topic: lobby.currentTopic,
         isMashup: isMashupTurn(lobby),
-        sketcherName: joinNames(artists),
+        sketcherName: artistNames(artists),
         guesses: lobby.guesses,
         bestFake: publicFake(reveal && reveal.bestFake),
+        impostor: publicOutcome(impostorOutcome(lobby)),
         ...roundProgress(lobby),
         replayData: lobby.drawingData
     };
@@ -1078,6 +1155,7 @@ function startTitleVote(lobby) {
 
 // Whether a player has done their part of this phase
 function hasHandedIn(lobby, player) {
+    if (lobby.gameState === 'accusing') return lobby.impostorRound.votes.has(player);
     if (isArtist(lobby, player)) return false;
     if (isWritingOpen(lobby)) return lobby.titleRound.titles.has(player) || hasNailedIt(lobby, player) || triesLeft(lobby, player) <= 0;
     return lobby.gameState === 'voting' && (lobby.titleRound.votes.has(player) || hasNailedIt(lobby, player));
@@ -1139,9 +1217,8 @@ function titlePhaseFor(lobby, player) {
 // last, then the real title, then the points. Points are only added once the reveal is over.
 function startReveal(lobby) {
     const { options, votes, nailed } = lobby.titleRound;
-    const isStillIn = player => lobby.players.get(player.id) === player;
-    const voters = Array.from(votes.keys()).filter(isStillIn);
-    const nailers = Array.from(nailed).filter(isStillIn);
+    const voters = Array.from(votes.keys()).filter(player => isStillIn(lobby, player));
+    const nailers = Array.from(nailed).filter(player => isStillIn(lobby, player));
     const shown = shuffle(options.map(option => ({ ...option, voters: voters.filter(player => votes.get(player) === option) })));
     const real = shown.find(option => option.isReal);
     const fakes = shown.filter(option => !option.isReal).sort((a, b) => a.voters.length - b.voters.length);
@@ -1245,6 +1322,210 @@ function removeTitle(lobby, option) {
     io.to(lobby.id).emit('titleRemoved', { id: option.id });
 }
 
+// The impostor. Everyone draws the same word on one sheet, one after the other, except for one who only
+// knows what kind of thing it is. Roles are handed out while the state is 'choosing'. After the drawing
+// come accusing (they talk and vote), lastguess (only if the impostor was caught: they may name the
+// word) and unmasked, the result. Latecomers watch until the next drawing. The answer is only ever sent
+// to players who knowsWord(), and who the impostor is to nobody else before lastguess.
+const IMPOSTOR_PHASES = ['accusing', 'lastguess', 'unmasked'];
+const isImpostorPhase = lobby => IMPOSTOR_PHASES.includes(lobby.gameState);
+const isImpostor = (lobby, player) => lobby.impostorRound !== null && lobby.impostorRound.impostor === player;
+const knowsWord = (lobby, player) => isArtist(lobby, player) && !isImpostor(lobby, player);
+
+function newImpostorRound(lobby) {
+    const players = connectedPlayers(lobby);
+    // Less likely for those who have been it, but never impossible: nobody can be ruled out
+    const tickets = players.flatMap(player => Array(Math.max(1, 8 >> Math.min(player.timesImpostor, 3))).fill(player));
+    const impostor = randomItem(tickets);
+    impostor.timesImpostor++;
+    // Going first without a clue is hard, so it is rare. If it never happened, that would give it away too
+    let order = shuffle([...players]);
+    if (order[0] === impostor) order = shuffle(order);
+    
+    const [word] = pickWords(lobby, 1);
+    const category = lobby.useCustomWordsOnly ? undefined
+        : lobby.selectedCategories.find(id => lobby.selectedDifficulties.some(difficulty => wordPacks[id][difficulty].includes(word)));
+    return {
+        impostor,
+        order,
+        word,
+        category: category || null, // null: one of the host's own words
+        colors: new Map(players.map((player, i) => [player, GROUP_COLORS[i % GROUP_COLORS.length]])),
+        votes: new Map(), // Player -> who they think it is
+        guess: null, // The impostor's
+        result: null, // { caught, guessedIt, points, startedAt } once it is all over
+        hasLeft: false // The impostor walked out
+    };
+}
+
+const groupColor = (lobby, player) => lobby.impostorRound.colors.get(player);
+
+// What a player may know: null if they came too late for this drawing
+function roleFor(lobby, player) {
+    if (!lobby.impostorRound || !isArtist(lobby, player)) return null;
+    return {
+        isImpostor: isImpostor(lobby, player),
+        word: knowsWord(lobby, player) ? lobby.impostorRound.word : null,
+        category: lobby.impostorRound.category,
+        color: groupColor(lobby, player),
+        maxSize: GROUP_BRUSH
+    };
+}
+
+function beginGroupDrawing(lobby) {
+    const { artists } = lobby;
+    lobby.penQueue = artists.length <= TWO_LAPS_UP_TO ? [...artists, ...artists] : [...artists];
+    const first = nextWithPen(lobby);
+    lobby.penQueue.splice(0, lobby.penQueue.indexOf(first) + 1);
+    givePen(lobby, first);
+    for (const player of lobby.players.values()) {
+        io.to(player.id).emit('topicSelected', {
+            gameState: lobby.gameState,
+            sketcherName: artistNames(artists),
+            pen: penStatus(lobby),
+            wordHint: '',
+            isMashup: false,
+            drawTime: GO_SECONDS,
+            role: roleFor(lobby, player)
+        });
+    }
+}
+
+// On the shared sheet everyone has a colour of their own and no way to cover what others drew
+function asGroupAction(lobby, action) {
+    if (action.type !== 'line' && action.type !== 'shape') return null;
+    return { ...action, color: groupColor(lobby, lobby.pen.holder), size: Math.min(action.size, GROUP_BRUSH), opacity: 1 };
+}
+
+function startImpostorPhase(lobby, phase, seconds, next) {
+    clearTurnTimers(lobby);
+    lobby.gameState = phase;
+    lobby.phaseDeadline = Date.now() + seconds * 1000;
+    lobby.turnTimer = setTimeout(() => next(lobby), seconds * 1000);
+    sendImpostorPhase(lobby);
+}
+
+function sendImpostorPhase(lobby) {
+    for (const player of lobby.players.values()) io.to(player.id).emit('impostorPhase', impostorPhaseFor(lobby, player));
+}
+
+const startAccusing = lobby => startImpostorPhase(lobby, 'accusing', ACCUSE_SECONDS, settleAccusation);
+
+const isStillIn = (lobby, player) => lobby.players.get(player.id) === player;
+const suspectsOf = lobby => creditedArtists(lobby).filter(player => isStillIn(lobby, player));
+// Votes for or by someone who left are void
+const accusations = lobby => Array.from(lobby.impostorRound.votes).filter(pair => pair.every(player => isStillIn(lobby, player)));
+
+function accuse(lobby, player, suspectId) {
+    const target = lobby.artists[suspectId];
+    if (!isArtist(lobby, player) || !target || target === player || !suspectsOf(lobby).includes(target)) return;
+    lobby.impostorRound.votes.set(player, target);
+    io.to(player.id).emit('accusationCounted', { id: suspectId });
+    updateAccusing(lobby);
+}
+
+const waitingForAccusers = lobby => presentArtists(lobby).filter(player => !lobby.impostorRound.votes.has(player)).length;
+
+// Someone left for good: there is one suspect less, and whoever voted for them has to vote again
+function dropSuspect(lobby, player) {
+    if (lobby.gameState !== 'accusing' || isStillIn(lobby, player)) return;
+    const { votes } = lobby.impostorRound;
+    votes.delete(player);
+    for (const [voter, target] of votes) if (target === player) votes.delete(voter);
+    sendImpostorPhase(lobby);
+}
+
+// After a vote or a departure
+function updateAccusing(lobby) {
+    if (lobby.gameState !== 'accusing') return;
+    const waitingFor = waitingForAccusers(lobby);
+    if (waitingFor === 0 && presentArtists(lobby).length > 0) settleAccusation(lobby);
+    else io.to(lobby.id).emit('accusationProgress', { waitingFor, players: publicPlayers(lobby) });
+}
+
+// The impostor is caught if they have more votes than anyone else. A tie is not enough.
+function settleAccusation(lobby) {
+    const { impostor } = lobby.impostorRound;
+    const counts = new Map();
+    for (const [, target] of accusations(lobby)) counts.set(target, (counts.get(target) || 0) + 1);
+    const against = counts.get(impostor) || 0;
+    counts.delete(impostor);
+    const caught = against > Math.max(0, ...counts.values());
+    if (caught && isPresent(lobby, impostor)) {
+        startImpostorPhase(lobby, 'lastguess', LAST_GUESS_SECONDS, () => unmask(lobby, true));
+    } else {
+        unmask(lobby, caught);
+    }
+}
+
+function unmask(lobby, caught) {
+    const round = lobby.impostorRound;
+    const { impostor, guess } = round;
+    const guessedIt = guess !== null && isCorrectGuess(guess, lobby.answer);
+    const points = new Map();
+    const count = (counts, player) => counts.set(player, (counts.get(player) || 0) + 1);
+    for (const [player, target] of accusations(lobby)) {
+        if (target !== impostor) count(lobby.blames, target);
+        else {
+            points.set(player, IMPOSTOR_POINTS.spotted);
+            count(lobby.catches, player);
+        }
+    }
+    if (!caught) {
+        points.set(impostor, IMPOSTOR_POINTS.escaped);
+        count(lobby.escapes, impostor);
+    } else if (guessedIt) {
+        points.set(impostor, IMPOSTOR_POINTS.stolen);
+    }
+    points.forEach((amount, player) => {
+        player.score += amount;
+    });
+    round.result = { caught, guessedIt, points, startedAt: Date.now() };
+    startImpostorPhase(lobby, 'unmasked', UNMASK_SECONDS, endTurn);
+}
+
+function impostorPhaseFor(lobby, player) {
+    const { gameState: phase, impostorRound: round } = lobby;
+    const vote = round.votes.get(player);
+    const person = p => ({ id: p.id, name: p.name, avatar: p.avatar });
+    const status = {
+        phase,
+        secondsLeft: phaseTimeRemaining(lobby),
+        drawn: lobby.drawingData.length,
+        players: publicPlayers(lobby),
+        role: roleFor(lobby, player),
+        waitingFor: phase === 'accusing' ? waitingForAccusers(lobby) : 0,
+        vote: vote ? lobby.artists.indexOf(vote) : null,
+        suspects: suspectsOf(lobby).map(p => ({ ...person(p), playerId: p.id, id: lobby.artists.indexOf(p), color: groupColor(lobby, p) }))
+    };
+    if (phase === 'accusing') return status;
+    status.impostor = person(round.impostor);
+    if (phase === 'lastguess') return status;
+    const { caught, guessedIt, points, startedAt } = round.result;
+    return {
+        ...status,
+        result: {
+            impostorId: lobby.artists.indexOf(round.impostor),
+            caught,
+            guess: round.guess,
+            guessedIt,
+            word: round.word,
+            votes: accusations(lobby).map(([voter, target]) => ({ voter: person(voter), targetId: lobby.artists.indexOf(target) })),
+            points: Array.from(points, ([p, amount]) => ({ ...person(p), points: amount })).sort((a, b) => b.points - a.points),
+            elapsed: Date.now() - startedAt
+        }
+    };
+}
+
+// For the captions after the turn. Players are kept as objects.
+function impostorOutcome(lobby) {
+    if (!lobby.impostorRound) return null;
+    const { impostor, result, hasLeft } = lobby.impostorRound;
+    return { player: impostor, caught: result ? result.caught : null, guessedIt: Boolean(result && result.guessedIt), hasLeft };
+}
+
+const publicOutcome = outcome => outcome && { name: outcome.player.name, caught: outcome.caught, guessedIt: outcome.guessedIt, hasLeft: outcome.hasLeft };
+
 // Sabotage. A correct guess earns a card for the rest of the turn. Effects are only ever shown:
 // nothing here touches the drawing.
 function clearSabotage(lobby) {
@@ -1321,13 +1602,19 @@ function clearGallery(lobby) {
     lobby.bluffs.clear();
     lobby.truths.clear();
     lobby.gullible.clear();
+    lobby.escapes.clear();
+    lobby.catches.clear();
+    lobby.blames.clear();
 }
+
+// Nobody votes for themselves. What everyone drew together belongs to nobody
+const isOwnDrawing = ({ artists }, player) => artists.length <= 2 && artists.includes(player);
 
 // Players with something to vote for who haven't. Someone who dropped may be back in a moment, so
 // they count until they have been away for a while.
 function waitingToVote(lobby) {
     return Array.from(lobby.players.values())
-        .filter(player => !player.isAway && !lobby.votes.has(player) && lobby.album.drawings.some(drawing => !drawing.artists.includes(player)));
+        .filter(player => !player.isAway && !lobby.votes.has(player) && lobby.album.drawings.some(drawing => !isOwnDrawing(drawing, player)));
 }
 
 function openGallery(lobby) {
@@ -1350,8 +1637,8 @@ function sendGallery(lobby, player) {
         secondsLeft: Math.max(0, (lobby.voteDeadline - Date.now()) / 1000),
         waitingFor: waitingToVote(lobby).length,
         vote: lobby.votes.get(player) || null,
-        drawings: lobby.album.drawings.map(({ id, word, isMashup, artists, bestFake }) => ({
-            id, word, isMashup, bestFake: publicFake(bestFake), artist: joinNames(artists), isMine: artists.includes(player),
+        drawings: lobby.album.drawings.map(({ id, word, isMashup, artists, bestFake, impostor }) => ({
+            id, word, isMashup, bestFake: publicFake(bestFake), impostor: publicOutcome(impostor), artist: artistNames(artists), isMine: isOwnDrawing({ artists }, player),
             artists: artists.map(artist => ({ name: artist.name, avatar: artist.avatar, isMe: artist === player }))
         })),
         ...awardsPayload(lobby)
@@ -1396,7 +1683,7 @@ function chooseAwards(lobby) {
     const award = (id, winners) => ({
         id,
         winners: winners.slice(0, MAX_TIED_WINNERS).map(({ player, players = [player], ...details }) => ({
-            name: joinNames(players), faces: players.map(({ name, avatar }) => ({ name, avatar })), playerId: players[0].id, ...details
+            name: artistNames(players), faces: players.slice(0, 4).map(({ name, avatar }) => ({ name, avatar })), playerId: players[0].id, ...details
         })),
         more: Math.max(0, winners.length - MAX_TIED_WINNERS)
     });
@@ -1406,7 +1693,7 @@ function chooseAwards(lobby) {
     const unsolved = drawings.filter(drawing => !drawing.solved && (drawing.ranOut || drawing.wrongGuesses > 0));
     const wrongGuesses = Array.from(lobby.wrongGuesses, ([player, best]) => ({ player, ...best }));
     const most = counts => topScorers(Array.from(counts, ([player, count]) => ({ player, count })), entry => entry.count);
-    // Those that rely on guessing, or on made-up titles, have no winners in the other modes
+    // Those that rely on guessing, on made-up titles or on an impostor have no winners in the other modes
     return [
         award('picasso', topScorers(drawings, d => counts[d.id] || 0).map(d => ({ ...ofDrawing(d), votes: counts[d.id] }))),
         award('speed', lobby.fastestGuesses),
@@ -1415,7 +1702,10 @@ function chooseAwards(lobby) {
         award('wrong', topScorers(wrongGuesses, entry => entry.score).slice(0, 1).map(({ score, ...entry }) => entry)),
         award('bluffer', most(lobby.bluffs)),
         award('detector', most(lobby.truths)),
-        award('gullible', most(lobby.gullible))
+        award('gullible', most(lobby.gullible)),
+        award('escape', most(lobby.escapes)),
+        award('sleuth', most(lobby.catches)),
+        award('blamed', most(lobby.blames))
     ].filter(({ winners }) => winners.length > 0);
 }
 
@@ -1548,15 +1838,20 @@ const hasEnoughPlayers = lobby => [...lobby.players.values()].filter(p => !p.isA
 
 // Keep the game moving after a player disconnected or was removed
 function settleAfterDeparture(lobby, player) {
+    if (isImpostor(lobby, player) && !isStillIn(lobby, player)) lobby.impostorRound.hasLeft = true;
     if (!hasEnoughPlayers(lobby)) {
         endGame(lobby);
+    } else if (isTurnActive(lobby) && lobby.impostorRound && lobby.impostorRound.hasLeft && lobby.gameState !== 'unmasked') {
+        endTurn(lobby); // Nobody left to look for
     } else if (isArtist(lobby, player)) {
         handleArtistGone(lobby, player);
     } else {
         updateGuessing(lobby);
     }
     updateNextTurnTimer(lobby);
+    dropSuspect(lobby, player);
     updateTitlePhase(lobby);
+    updateAccusing(lobby);
     updateVoting(lobby);
 }
 
@@ -1869,6 +2164,8 @@ io.on('connection', (socket) => {
         lobby.drawingData = [];
         lobby.undoneActions = [];
         lobby.titleRound = null;
+        lobby.impostorRound = null;
+        lobby.penQueue = null;
         lobby.lastTurnEnd = null;
         clearSabotage(lobby);
         clearGallery(lobby);
@@ -1900,7 +2197,8 @@ io.on('connection', (socket) => {
             // Sent as ordinary actions, so players who missed the undo stay in step
             socket.broadcast.to(lobby.id).emit('drawingBatch', { strokes: redone });
         } else {
-            const action = sanitizeDrawAction(data);
+            const clean = sanitizeDrawAction(data);
+            const action = clean && lobby.penQueue ? asGroupAction(lobby, clean) : clean;
             if (!action || drawingData.length >= MAX_DRAWING_ACTIONS) return;
             drawingData.push(action);
             undoneActions.length = 0;
@@ -1916,6 +2214,7 @@ io.on('connection', (socket) => {
         const strokes = data.strokes
             .map(sanitizeDrawAction)
             .filter(action => action && action.type === 'line')
+            .map(action => (lobby.penQueue ? asGroupAction(lobby, action) : action))
             .slice(0, MAX_DRAWING_ACTIONS - lobby.drawingData.length);
         if (strokes.length === 0) return;
         
@@ -1938,21 +2237,22 @@ io.on('connection', (socket) => {
     // Fault tolerance: Request timer resync from server
     on('requestTimerResync', () => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || (lobby.gameState !== 'drawing' && !isTitlePhase(lobby))) return;
-        socket.emit('timerResync', { timeRemaining: isTitlePhase(lobby) ? phaseTimeRemaining(lobby) : drawTimeRemaining(lobby) });
+        const isPhase = lobby && (isTitlePhase(lobby) || isImpostorPhase(lobby));
+        if (!lobby || (lobby.gameState !== 'drawing' && !isPhase)) return;
+        socket.emit('timerResync', { timeRemaining: isPhase ? phaseTimeRemaining(lobby) : drawTimeRemaining(lobby) });
     });
     
     // State a rejoining or resyncing player needs. The topic is only included if they know it.
     const gameStateFor = (lobby) => {
         const player = lobby.players.get(socket.id);
         const isSketcher = isArtist(lobby, player);
-        const choices = isSketcher && lobby.gameState === 'choosing' ? topicChoicesFor(lobby, player) : null;
+        const choices = isSketcher && lobby.gameState === 'choosing' && !lobby.impostorRound ? topicChoicesFor(lobby, player) : null;
         return {
             gameState: lobby.gameState,
             ...roundProgress(lobby),
             players: publicPlayers(lobby),
             isSketcher: isSketcher,
-            sketcherName: joinNames(lobby.artists),
+            sketcherName: artistNames(lobby.artists),
             hasGuessed: player.hasGuessed,
             choiceTimeRemaining: Math.max(0, (lobby.choiceDeadline - Date.now()) / 1000),
             topicChoices: choices ? choices.topics : null,
@@ -1961,7 +2261,7 @@ io.on('connection', (socket) => {
             partnerName: choices ? choices.partnerName : null,
             pen: penStatus(lobby),
             isMashup: isMashupTurn(lobby),
-            currentTopic: isSketcher || player.hasGuessed || hasNailedIt(lobby, player) ? lobby.currentTopic : null,
+            currentTopic: knowsWord(lobby, player) || player.hasGuessed || hasNailedIt(lobby, player) ? lobby.currentTopic : null,
             wordHint: lobby.currentHint,
             difficulties: lobby.selectedDifficulties,
             categories: lobby.selectedCategories,
@@ -1970,6 +2270,8 @@ io.on('connection', (socket) => {
             throwsLeft: canThrowThings(lobby) && !isSketcher ? player.throwsLeft : null,
             sabotage: { card: player.sabotageCard, ...sabotageStatus(lobby) },
             titles: isTitlePhase(lobby) ? titlePhaseFor(lobby, player) : null,
+            role: roleFor(lobby, player),
+            impostor: isImpostorPhase(lobby) ? impostorPhaseFor(lobby, player) : null,
             draft: lobby.gameState === 'drawing' && lobby.titleRound && !isSketcher ? draftFor(lobby, player) : null
         };
     };
@@ -2008,6 +2310,7 @@ io.on('connection', (socket) => {
             progress: lobby.gameActive ? roundProgress(lobby) : null
         });
         updateTitlePhase(lobby);
+        updateAccusing(lobby);
         updateVoting(lobby);
     };
     
@@ -2019,7 +2322,7 @@ io.on('connection', (socket) => {
     
     const handleGuess = (text) => {
         const lobby = lobbies.get(socket.lobbyId);
-        if (!lobby || lobby.gameState !== 'drawing' || modeOf(lobby).titles) return;
+        if (!lobby || lobby.gameState !== 'drawing' || !hasGuessers(lobby)) return;
         
         const player = lobby.players.get(socket.id);
         if (!player || isArtist(lobby, player) || player.hasGuessed || typeof text !== 'string') return;
@@ -2224,7 +2527,11 @@ io.on('connection', (socket) => {
         
         const { titles } = modeOf(lobby);
         const isSketcher = isArtist(lobby, player);
-        if (lobby.gameState === 'drawing') {
+        if (lobby.impostorRound) {
+            if (lobby.gameState === 'lastguess') return; // No whispering
+            // Only for those who know it: a mask would tell the impostor that they are right
+            if (lobby.gameState !== 'unmasked' && knowsWord(lobby, player)) message = maskAnswer(message, lobby.answer);
+        } else if (lobby.gameState === 'drawing') {
             // Anything said by a player who is still guessing is a guess
             if (!player.hasGuessed && !isSketcher && !titles) {
                 handleGuess(message);
@@ -2295,15 +2602,34 @@ io.on('connection', (socket) => {
         socket.emit('itemThrown', { ...payload, throwsLeft: player.throwsLeft });
     });
     
-    // Bluff: the artist has finished before the time is up
+    // Bluff and Impostor: the artist has finished before the time is up
     on('finishDrawing', () => {
         const lobby = sketchingLobby();
-        if (!lobby || !modeOf(lobby).titles) return;
-        if (isBlank(lobby.drawingData)) {
+        if (!lobby || hasGuessers(lobby)) return;
+        if (lobby.penQueue ? lobby.drawingData.length <= lobby.pen.from : isBlank(lobby.drawingData)) {
             socket.emit('error', { message: 'Draw something first!' });
             return;
         }
-        finishDrawing(lobby);
+        if (lobby.penQueue) swapPen(lobby);
+        else finishDrawing(lobby);
+    });
+    
+    // Impostor: vote for who it is. It can be changed until everyone has voted.
+    on('accuse', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        if (player && lobby.gameState === 'accusing' && Number.isInteger(data.id)) accuse(lobby, player, data.id);
+    });
+    
+    // Impostor: their one guess at the word, after they were caught
+    on('impostorGuess', (data) => {
+        const lobby = lobbies.get(socket.lobbyId);
+        const player = lobby && lobby.players.get(socket.id);
+        if (!player || lobby.gameState !== 'lastguess' || !isImpostor(lobby, player) || typeof data.guess !== 'string') return;
+        const guess = data.guess.trim().replace(/\s+/g, ' ').substring(0, 60);
+        if (!guess) return;
+        lobby.impostorRound.guess = guess;
+        unmask(lobby, true);
     });
     
     // Bluff: a made-up title
@@ -2335,10 +2661,10 @@ io.on('connection', (socket) => {
         if (option && !option.isRemoved) removeTitle(lobby, option);
     });
     
-    // Bluff: on to the scores (host only)
+    // Bluff and Impostor: on to the scores (host only)
     on('skipReveal', () => {
         const lobby = hostedLobby('skip the reveal');
-        if (lobby && lobby.gameState === 'reveal') endTurn(lobby);
+        if (lobby && (lobby.gameState === 'reveal' || lobby.gameState === 'unmasked')) endTurn(lobby);
     });
     
     // Take a made-up title out of the gallery (host only)
@@ -2369,7 +2695,7 @@ io.on('connection', (socket) => {
         const lobby = lobbies.get(socket.lobbyId);
         const player = lobby && lobby.players.get(socket.id);
         const drawing = player && lobby.galleryPhase === 'voting' && lobby.album.find(data.id);
-        if (!drawing || drawing.artists.includes(player)) return;
+        if (!drawing || isOwnDrawing(drawing, player)) return;
         
         lobby.votes.set(player, drawing.id);
         socket.emit('voteCounted', { id: drawing.id });
@@ -2463,6 +2789,7 @@ io.on('connection', (socket) => {
         });
         sendPen(lobby);
         updateTitlePhase(lobby);
+        updateAccusing(lobby);
     };
     
     socket.on('disconnect', () => {

@@ -687,6 +687,13 @@ textarea { display: block; resize: vertical; min-height: 78px; }
 .is-view-only .topic-choice { cursor: default; }
 .is-view-only .topic-choice:is(:hover, :active) { transform: rotate(var(--tilt)); box-shadow: 7px 7px 0 var(--line); }
 .is-view-only .topic-choice { background: linear-gradient(#d5d8e6 40px, var(--line) 40px 44px, #fff 44px); }
+.is-view-only .topic-choice:only-child { background: linear-gradient(var(--yellow) 40px, var(--line) 40px 44px, #fff 44px); }
+.is-view-only .topic-choice.is-impostor { color: #fff; background: linear-gradient(var(--tomato) 40px, var(--line) 40px 44px, #2b2f4a 44px); }
+.role-note { max-width: 34ch; font-size: 1.15rem; font-weight: 700; line-height: 1.45; text-align: center; text-wrap: balance; color: var(--on-mat); }
+/* The colour a player draws in, when all share one sheet */
+.player-ink { flex: none; display: inline-block; width: 18px; height: 18px; border: 2.5px solid var(--line); border-radius: 50%; box-shadow: 0 0 0 1.5px #fff; vertical-align: -3px; }
+#playersScoresList li:has(.player-ink) { position: relative; }
+#playersScoresList .player-ink { position: absolute; left: 4px; top: 4px; }
 .topic-countdown, .next-round-status { font-size: 1.2rem; font-weight: 750; font-variant-numeric: tabular-nums; color: var(--on-mat); }
 
 /* 8 Game screen ----------------------------------------------------------- */
@@ -1066,6 +1073,13 @@ button.title-pick:not([aria-disabled="true"]):active { transform: translateY(4px
 .title-pick[aria-disabled="true"] { cursor: default; background: #d5d8e6; }
 .title-words { flex: 1; min-width: 0; font-size: 1.08rem; font-weight: 750; line-height: 1.15; overflow-wrap: anywhere; }
 .title-tag { flex: none; padding: 3px 8px 1px; font-size: .8rem; font-weight: 750; background: #fff; border-radius: 8px; }
+.suspect .fx-face { flex: none; width: 34px; height: 34px; }
+.suspect .title-result { flex: 1 0 100%; font-size: .86rem; }
+.is-reveal .suspect .title-words { flex: 1 1 0; }
+.is-reveal .suspect .title-faces .fx-face { width: 24px; height: 24px; }
+.is-impostor .title-options { grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); }
+.title-card.is-culprit { z-index: 1; }
+.title-card.is-culprit .title-pick { background: var(--tomato); outline: 4px solid var(--yellow); }
 .title-card.is-vote .title-pick { background: var(--yellow); }
 .title-card.is-vote .title-pick::before { content: "✓"; font-weight: 800; }
 .title-card.is-removed .title-words { font-style: italic; font-weight: 600; }
@@ -1094,6 +1108,8 @@ button.title-pick:not([aria-disabled="true"]):active { transform: translateY(4px
 .reveal .revealed-fake { margin-top: 6px; font-size: 1.1rem; overflow-wrap: anywhere; }
 
 /* Tool tray */
+.drawing-tools.is-shared :is(.color-presets, .ink-group, #eraserBtn, #fillBtn, #eyedropperBtn, .slider-row:has(#brushOpacity)) { display: none; }
+.drawing-tools.is-shared .tool-buttons { display: flex; }
 .drawing-tools { grid-area: tools; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; padding: 9px 12px; }
 .tool-group { flex: none; }
 .color-presets { display: grid; grid-template-columns: repeat(6, 30px); gap: 6px 4px; }

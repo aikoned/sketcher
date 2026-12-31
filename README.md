@@ -2,11 +2,11 @@
 A multiplayer drawing guessing game
 
 ## Overview
-Sketcher is a real-time multiplayer web game where players take turns drawing and guessing topics. One player (the sketcher) draws while the others compete to guess what it is. Everyone draws once per round. In Tag Team, two players share each drawing. In Bluff, nobody guesses: everyone makes up a fake title for a strange drawing and tries to spot the real one. The faster you guess correctly, the more points you earn!
+Sketcher is a real-time multiplayer web game where players take turns drawing and guessing topics. One player (the sketcher) draws while the others compete to guess what it is. Everyone draws once per round. In Tag Team, two players share each drawing. In Bluff, nobody guesses: everyone makes up a fake title for a strange drawing and tries to spot the real one. In Impostor, everyone adds to one drawing, but one player doesn't know what it is. The faster you guess correctly, the more points you earn!
 
 ## Features
 - **Multiplayer Lobbies**: Create a lobby and share its code or an invite link
-- **Three Modes**: Classic (one draws, 2+ players), Tag Team (two draw together, 4+ players) and Bluff (fake titles and a vote, 4+ players)
+- **Four Modes**: Classic (one draws, 2+ players), Tag Team (two draw together, 4+ players), Bluff (fake titles and a vote, 4+ players) and Impostor (all draw, one is faking it, 4+ players)
 - **Fair Rounds**: Every player draws once per round, in a random order (1 to 10 rounds, 2 by default)
 - **Topic Choices**: Sketcher gets 3 topics and 15 seconds to choose; after that one is picked for them
 - **Automatic Turns**: The next turn starts by itself after 10 seconds; the host can pause it or start early
@@ -28,7 +28,8 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 - **Bluff**: The artist draws something like "Penguin with a secret". Everyone else writes a fake title, during the drawing or after it, then votes for the one they think is real. The fakes are unmasked one at a time before the real title appears. Finding the real title is worth 100, each player your fake fools is worth 75, and the artist gets 50 per finder, but nothing if everyone or nobody finds it. Write the real title by accident and you get the 100 at once, but no vote. The host can remove a rude title
 - **Mash-up Words**: Optional two-word mash-ups such as "Penguin Piano", worth 1.5x points to guessers and the sketcher. Either word order counts, and getting one word right tells only you
 - **Sabotage**: Optional. A correct guess earns a random card for that turn: Wobble shakes the sketcher's view, Colour Swap changes their brush (in Tag Team, of whoever has the pen), Fog blurs the picture for players still guessing. Cards only change what people see, never the drawing. They need someone left to guess, so games of two never get any
-- **Gallery and Awards**: After the game, look through every drawing, replay or save any of them, and vote for a favourite. Then come the silly awards: Accidental Picasso, Speed Demon, So Close, Nobody Got It and Best Wrong Guess (the host can hide that one). Bluff has its own: Master Bluffer, Human Lie Detector and Too Gullible, and the gallery shows each drawing's best fake
+- **Impostor**: Everyone gets a card with the same word, except for the impostor, who only gets its category. The pen goes round twice (once with more than 8 players), 8 seconds at a time, and everybody draws in a colour of their own. Then talk it over and vote. Spotting the impostor is worth 100. If they get away, they score 200. If they are caught, they have one guess at the word for 100 points. A tie means they got away
+- **Gallery and Awards**: After the game, look through every drawing, replay or save any of them, and vote for a favourite. Then come the silly awards: Accidental Picasso, Speed Demon, So Close, Nobody Got It and Best Wrong Guess (the host can hide that one). Bluff has its own: Master Bluffer, Human Lie Detector and Too Gullible, and the gallery shows each drawing's best fake. So does Impostor: Master of Disguise, Sherlock and Looked Guilty
 - **Replays**: Watch a drawing again after each turn, or save it as a picture
 - **Clips**: Save a 6-second time-lapse of a drawing with the word and the artist's name (MP4 or WebM, depending on the browser; a picture where video isn't supported)
 - **Reconnecting**: Your seat, score and turn are kept until the game is over, whether you refresh, lose the connection or close the tab. After that, join with the same name in the same browser
@@ -38,7 +39,7 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
 ## How to Play
 1. Enter your name on the welcome screen. Tap the face above it to change your avatar
 2. Create a new lobby, or join one with a lobby code or an invite link
-3. Once there are at least 2 players (4 for Tag Team or Bluff), the host picks the settings and starts the game
+3. Once there are at least 2 players (4 for the other modes than Classic), the host picks the settings and starts the game
 4. If you're the sketcher:
    - Choose one of 3 topics
    - Draw it using the canvas tools
@@ -49,9 +50,10 @@ Sketcher is a real-time multiplayer web game where players take turns drawing an
    - Pick a tomato, a rose or confetti and tap the drawing to throw it
 6. In Tag Team, one of you picks the word and starts drawing. When the countdown reaches zero the pen moves on: finish your line and get your next colour ready while your partner draws
 7. In Bluff, the artist draws and presses Done. The others write a fake title, then vote for the one they think is real (not their own), and then the lies come out
-8. The turn ends when everyone has guessed or time runs out. The next player then draws
-9. A round is over once everyone has drawn. After the last round, the podium shows who won
-10. Open the gallery to vote for your favourite drawing, then see the awards. The host can go back to the lobby at any time
+8. In Impostor, read your card, add a few lines when it is your go, and vote for whoever seemed not to know what they were drawing
+9. The turn ends when everyone has guessed or time runs out. The next player then draws
+10. A round is over once everyone has drawn. After the last round, the podium shows who won
+11. Open the gallery to vote for your favourite drawing, then see the awards. The host can go back to the lobby at any time
 
 ## Installation & Setup
 
@@ -86,6 +88,11 @@ Other optional environment variables:
 | `WRITE_SECONDS` | 30 | Bluff: time to write a fake title |
 | `TITLE_VOTE_SECONDS` | 20 | Bluff: time to vote for the real title |
 | `REVEAL_SECONDS` | 11.5 | Bluff: longest the reveal can take |
+| `ROLE_SECONDS` | 6 | Impostor: time to read your card |
+| `GO_SECONDS` | 8 | Impostor: how long each player has the pen |
+| `ACCUSE_SECONDS` | 40 | Impostor: time to talk and vote |
+| `LAST_GUESS_SECONDS` | 20 | Impostor: time for the last guess, once caught |
+| `UNMASK_SECONDS` | 9 | Impostor: how long the result is shown |
 | `HURRY_SECONDS` | 20 | Time left once 75% of the guessers have the word |
 | `AWAY_SECONDS` | 30 | How long a dropped player counts as present; after that nothing waits for them |
 | `ARTIST_RETURN_SECONDS` | 8 | How long a drawing waits for an artist who dropped |
@@ -101,7 +108,7 @@ npm install
 npm test
 ```
 
-The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies (joining, settings, the host, rejoining, starting over, malformed messages), players who come and go during turns, joining late, seats, the hurry-up, Bluff's titles, and which guesses count.
+The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies (joining, settings, the host, rejoining, starting over, malformed messages), players who come and go during turns, joining late, seats, the hurry-up, Bluff's titles, Impostor, and which guesses count.
 
 ### Game modes
 Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description, the fewest players to start and to carry on, how many draw together (`artists`), whether titles are written and voted on instead of guessed (`titles`), the seconds that follow the drawing (`afterDrawing`, for the estimated game length) and which settings apply. In `settings`, `packs` is the word packs and `words` is the host's own words. The lobby shows a picker when there is more than one.
@@ -109,6 +116,7 @@ Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description,
 - **Classic**: one player draws.
 - **Tag Team**: players who haven't drawn this round are paired up, with new partners each round where possible. With an odd number, the last one draws with someone who has already had a turn. If a partner drops out, the other keeps the pen and swapping resumes when they return. With three players left the game goes on (a pair and one guesser); with two it ends.
 - **Bluff**: a turn goes choosing, drawing, writing, voting, reveal. Each phase ends early once every connected player who has to act has done so. Titles are accepted from the start of the drawing, and writing is skipped if everyone has one by the end of it. A title too close to the real one counts as finding it: that player gets their points, is told the title in private, and can't write, vote or chat until the reveal. Each player has 4 tries per turn. Matching fakes are merged and their authors all score. With fewer than 3 titles, made-up ones from "The house" are added. If the artist leaves, the turn carries on with what they drew, or is skipped if the canvas is empty. With two players left the game ends. Points are the `TITLE_POINTS` constants.
+- **Impostor**: a turn goes choosing (reading the cards), drawing, accusing, lastguess (only if the impostor was caught) and unmasked. A round is one drawing. Everyone is an artist and the pen follows a queue. Only lines and shapes up to a certain size are allowed, in a colour the server sets. Someone who drops keeps their remaining goes. Latecomers watch until the next drawing. If the impostor leaves for good, the turn ends without points. Points are the `IMPOSTOR_POINTS` constants.
 
 The rest of the server doesn't look at the mode by name. It asks `isArtist(lobby, player)` (knows the word, doesn't guess) and `hasPen(lobby, player)` (may change the drawing).
 
@@ -135,6 +143,7 @@ Sketcher/
 │   ├── throw.js       # Things thrown at the drawing
 │   ├── sabotage.js    # Sabotage cards and their effects
 │   ├── bluff.js       # Bluff: writing, voting on and revealing titles
+│   ├── impostor.js    # Impostor: the vote, the last guess and the result
 │   ├── gallery.js     # Gallery, voting and awards after a game
 │   ├── doodles.svg    # Background pattern
 │   ├── favicon.svg
@@ -155,6 +164,7 @@ Sketcher/
 - Memory limits to prevent resource exhaustion. A game's gallery takes at most 2 MB; very detailed drawings lose some detail to fit, and it is freed when the host returns to the lobby
 - Sabotage cards and votes are handed out and checked by the server
 - In Bluff, the real title, who wrote what and who voted for what stay on the server until the reveal
+- In Impostor, the word is never sent to the impostor or to latecomers, and nobody else is told who the impostor is, until the result
 - Proper disconnection handling
 
 ## Topics Available

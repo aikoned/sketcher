@@ -19,6 +19,7 @@ const Gallery = (() => {
 
     const SHAPES = ['rectangle', 'circle', 'line', 'triangle', 'arrow', 'star']; // As in album.js
     const REPLAY_MS = 5000;
+    const MAX_FACES = 4;
     const SLICE_MS = 10; // Longest stretch of painting before the page gets a turn
     const calm = matchMedia('(prefers-reduced-motion: reduce)');
     const $ = id => document.getElementById(id);
@@ -32,6 +33,9 @@ const Gallery = (() => {
         wrong: { title: 'Best Wrong Guess', icon: '💬', text: w => `“${w.guess}” for “${w.word}”` },
         bluffer: { title: 'Master Bluffer', icon: '🎭', text: w => `Fooled other players ${times(w.count)}` },
         detector: { title: 'Human Lie Detector', icon: '🕵️', text: w => `Found ${w.count} real ${w.count === 1 ? 'title' : 'titles'}` },
+        escape: { title: 'Master of Disguise', icon: '🥸', text: w => `Got away with it ${times(w.count)}` },
+        sleuth: { title: 'Sherlock', icon: '🔎', text: w => `Spotted the impostor ${times(w.count)}` },
+        blamed: { title: 'Looked Guilty', icon: '😇', text: w => `${w.count} ${w.count === 1 ? 'vote' : 'votes'} against them, all wrong` },
         gullible: { title: 'Too Gullible', icon: '🐟', text: w => `Fell for a fake ${times(w.count)}` }
     };
 
@@ -66,7 +70,7 @@ const Gallery = (() => {
 
     const faces = people => people.map(({ name, avatar }) => face(name, avatar));
     // "Ann & Bob", with ourselves as "You"
-    const artistNames = (drawing, me) => drawing.artists.map(({ name, isMe }) => (isMe ? me : name)).join(' & ');
+    const artistNames = (drawing, me) => (drawing.artists.length > 2 ? drawing.artist : null) || drawing.artists.map(({ name, isMe }) => (isMe ? me : name)).join(' & ');
 
     // Back to the actions the drawing was made of. See album.js for the format.
     function unpack(text) {
@@ -179,12 +183,13 @@ const Gallery = (() => {
         watch.type = 'button';
         watch.setAttribute('aria-label', `Watch “${drawing.word}” by ${drawing.artist}`);
         const by = el('span', 'polaroid-artist');
-        by.append(...faces(drawing.artists), el('span', 'polaroid-name', artistNames(drawing, 'You')));
+        by.append(...faces(drawing.artists.slice(0, MAX_FACES)), el('span', 'polaroid-name', artistNames(drawing, 'You')));
         const word = el('span', 'polaroid-word', drawing.word);
         word.classList.toggle('long', drawing.word.length > 16);
         watch.append(thumb(drawing), word, by);
         if (drawing.isMashup) watch.append(el('span', 'mashup-badge', 'Mash-up'));
         if (showsFake(drawing)) watch.append(el('span', 'polaroid-fake', fakeCaption(drawing)));
+        if (drawing.impostor) watch.append(el('span', 'polaroid-fake', Impostor.caption(drawing.impostor)));
         watch.addEventListener('click', () => openDrawing(drawing));
         card.append(watch, voteButton(drawing));
         if (showsFake(drawing)) {
@@ -327,9 +332,9 @@ const Gallery = (() => {
         const thisVisit = visit;
         open = { drawing, actions: null };
         $('drawingWord').textContent = drawing.word;
-        $('drawingArtist').replaceChildren(...faces(drawing.artists), el('span', '', `drawn by ${artistNames(drawing, 'you')}`));
-        $('drawingFake').textContent = showsFake(drawing) ? fakeCaption(drawing) : '';
-        $('drawingFake').classList.toggle('hidden', !showsFake(drawing));
+        $('drawingArtist').replaceChildren(...faces(drawing.artists.slice(0, MAX_FACES)), el('span', '', `drawn by ${artistNames(drawing, 'you')}`));
+        $('drawingFake').textContent = showsFake(drawing) ? fakeCaption(drawing) : Impostor.caption(drawing.impostor);
+        $('drawingFake').classList.toggle('hidden', !$('drawingFake').textContent);
         $('drawingVote').replaceChildren(voteButton(drawing));
         $('drawingNote').textContent = '';
         for (const id of ['prevDrawingBtn', 'nextDrawingBtn']) $(id).disabled = drawings.length < 2;

@@ -266,6 +266,8 @@ let isSketcher = false;
 let canDraw = false; // True only while drawing is under way and we have the pen
 let canPick = false; // While choosing: whether we pick the word, or watch our partner do it
 let pen = null; // In modes where artists swap the pen: see setPen()
+let role = null; // Impostor: what we are in this drawing: see setRole()
+let playerColors = {}; // Impostor: player id -> the colour they draw in
 let hasWiped = false; // The last thing we did was to clear our part, so undo brings it back
 let currentTool = 'pen'; // pen, eraser, fill, eyedropper, shape
 let currentShape = 'none'; // none, rectangle, circle, line, triangle, arrow, star
@@ -584,7 +586,8 @@ function showMode(id) {
     }
     if (tabWords.classList.contains('hidden')) showTab(tabGame);
     document.getElementById('customWordsLabel').textContent = currentMode.titles ? 'Your own strange titles to draw (optional)' : 'Your own words (optional)';
-    document.getElementById('chatHeading').textContent = currentMode.titles ? 'Chat' : 'Guesses and chat';
+    document.getElementById('roundsLabel').textContent = currentMode.impostor ? 'Drawings' : 'Rounds';
+    document.getElementById('chatHeading').textContent = currentMode.titles || currentMode.impostor ? 'Chat' : 'Guesses and chat';
     updateCustomWordsWarning();
     updateGameLength();
     updateStartState();
@@ -683,6 +686,14 @@ function updateGameLength() {
     const afterDrawing = (currentMode && currentMode.afterDrawing) || 0;
     const { rounds, drawTime } = basicSettings();
     const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    if (hasImpostor()) {
+        // Everyone works on the same drawing
+        const goes = players <= currentMode.twoLapsUpTo ? 2 * players : players;
+        const minutes = Math.max(1, Math.round(rounds * (goes * currentMode.goSeconds + afterDrawing + TURN_BREAK_SECONDS) / 60));
+        gameLength.textContent = `${plural(rounds, 'drawing')}, all together${players < currentMode.minPlayers ? '' : `, about ${minutes} min`}`;
+        if (players >= currentMode.minPlayers) suggestFewerRounds(rounds, minutes, 'drawing');
+        return;
+    }
     if (players < 2) {
         gameLength.textContent = `Everyone draws ${rounds === 1 ? 'once' : rounds === 2 ? 'twice' : `${rounds} times`}`;
         return;
@@ -691,9 +702,13 @@ function updateGameLength() {
     const turns = drawings * rounds;
     const minutes = Math.max(1, Math.round(turns * (drawTime + afterDrawing + TURN_BREAK_SECONDS) / 60));
     gameLength.textContent = `${plural(drawings, inPairs ? 'pair' : 'player')} × ${plural(rounds, 'round')} = ${plural(turns, 'turn')}, about ${minutes} min`;
+    suggestFewerRounds(rounds, minutes, 'round');
+}
+
+function suggestFewerRounds(rounds, minutes, word) {
     if (!isHost || isBetweenTurns || rounds < 2 || minutes <= LONG_GAME_MINUTES) return;
     fewerRounds = Math.max(1, Math.floor(LONG_GAME_MINUTES * rounds / minutes));
-    fewerRoundsBtn.textContent = `Long game! Play ${plural(fewerRounds, 'round')}?`;
+    fewerRoundsBtn.textContent = `Long game! Play ${fewerRounds} ${word}${fewerRounds === 1 ? '' : 's'}?`;
     fewerRoundsBtn.classList.remove('hidden');
 }
 
@@ -1029,7 +1044,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (key === 'enter' && !gameScreen.classList.contains('hidden') && !e.target.closest('button, [role="button"]')) {
         e.preventDefault();
-        if (!Bluff.focus()) unifiedInput.focus();
+        if (!Bluff.focus() && !Impostor.focus()) unifiedInput.focus();
         return;
     }
     if (!isSketcher || isChoosing) return; // A partner without the pen can get their tools ready
@@ -1545,6 +1560,7 @@ colorPicker.addEventListener('input', () => {
 
 // Tool helper functions
 function setTool(tool) {
+    if (role && ['eraser', 'fill', 'eyedropper'].includes(tool)) return; // Not on a shared sheet
     currentTool = tool;
     
     // Update button states
@@ -1704,8 +1720,11 @@ function setBrushSize(size) {
 // The size the current tool paints with
 function effectiveBrushSize() {
     const size = parseInt(brushSize.value, 10);
+    if (role) return Math.min(size, role.maxSize);
     return currentTool === 'eraser' ? Math.min(size * 2, 50) : size;
 }
+
+const inkColor = () => (role ? role.color : colorPicker.value);
 
 // A ring around the mouse showing what the brush will cover
 let brushPointer = null; // Position on the wrapper in CSS pixels while a mouse or pen is over the canvas
@@ -1716,7 +1735,7 @@ function updateBrushCursor() {
     if (!show) return;
     const diameter = Math.max(4, effectiveBrushSize() * drawingCanvas.clientWidth / CANVAS_WIDTH);
     brushCursor.style.width = brushCursor.style.height = `${diameter}px`;
-    brushCursor.style.borderColor = currentTool === 'eraser' ? '#FFFFFF' : colorPicker.value;
+    brushCursor.style.borderColor = currentTool === 'eraser' ? '#FFFFFF' : inkColor();
     brushCursor.style.transform = `translate(${brushPointer.x - diameter / 2}px, ${brushPointer.y - diameter / 2}px)`;
 }
 
@@ -2236,9 +2255,9 @@ function startDrawing(e) {
         id: nextStrokeId++,
         tool: currentTool,
         shape: currentShape,
-        color: isErasing ? '#FFFFFF' : colorPicker.value,
+        color: isErasing ? '#FFFFFF' : inkColor(),
         size: effectiveBrushSize(),
-        opacity: isErasing ? 1 : currentOpacity,
+        opacity: isErasing || role ? 1 : currentOpacity,
         startX: x,
         startY: y,
         x: x,
@@ -2248,7 +2267,7 @@ function startDrawing(e) {
     
     if (currentTool !== 'shape') {
         addStrokeSegment(x, y);
-        if (!isErasing) addRecentColor(activeStroke.color);
+        if (!isErasing && !role) addRecentColor(activeStroke.color);
     }
 }
 
@@ -2374,7 +2393,7 @@ let penCueTimeout = null;
 let shownPenSeconds = null;
 
 const hasPen = () => (pen ? pen.holderId === myPlayerId : isSketcher);
-const nameOf = id => (currentPlayers.find(p => p.id === id) || { name: 'Your partner' }).name;
+const nameOf = id => (currentPlayers.find(p => p.id === id) || { name: hasImpostor() ? 'Somebody' : 'Your partner' }).name;
 
 function setPen(status) {
     clearInterval(penInterval);
@@ -2384,6 +2403,7 @@ function setPen(status) {
     else hidePenCue();
     clearCanvasBtn.title = pen ? 'Clear what you drew since you got the pen (C)' : 'Clear canvas (C)';
     clearCanvasBtn.setAttribute('aria-label', pen ? 'Clear what you drew since you got the pen' : 'Clear canvas');
+    if (pen && pen.colors) playerColors = pen.colors;
     markArtists();
     renderPen();
 }
@@ -2399,19 +2419,26 @@ function renderPen() {
         element.classList.toggle('awaits-pen', isSharing && !isMine);
     }
     drawingTools.classList.toggle('is-idle', isSharing && !isMine);
-    if (!isSharing) return;
+    if (!isSharing && !(pen && pen.queue)) return; // In a group, everyone hears whose go it is
     
     const seconds = penSecondsLeft();
     if (seconds === shownPenSeconds && seconds !== null) return;
     shownPenSeconds = seconds;
     currentSketcherInfo.textContent = penText(isMine, seconds);
     if (seconds === null || seconds === 0 || seconds > PEN_CUE_SECONDS) return;
-    showPenCue(isMine ? 'Swap in' : 'Get ready!', seconds, isMine ? 'is-small' : '');
+    if (pen.queue && !isMine && pen.queue[0] !== myPlayerId) return; // Not our turn yet
+    showPenCue(isMine ? (pen.queue ? 'Finish up!' : 'Swap in') : 'Get ready!', seconds, isMine ? 'is-small' : '');
     if (seconds === PEN_CUE_SECONDS && !isMine) penStatus.textContent = 'Get ready, the pen is yours in 3 seconds';
     playSound('penTick');
 }
 
 function penText(isMine, seconds) {
+    if (pen.queue) {
+        if (isMine) return seconds > 0 ? `Your go! ${seconds}s` : 'Your go is over...';
+        const goes = pen.queue.indexOf(myPlayerId);
+        const mine = goes === 0 ? (seconds ? `You're next in ${seconds}s` : "You're next") : goes > 0 ? `You're up in ${goes + 1} goes` : isSketcher ? 'Your part is done' : '';
+        return `${nameOf(pen.holderId)} is drawing${mine && `. ${mine}`}`;
+    }
     if (isMine) {
         if (seconds === null) return pen.nextId ? 'Your pen until the end!' : 'You have the pen to yourself!';
         return seconds > 0 ? `Your pen! Swap in ${seconds}s` : 'Your pen! Swapping...';
@@ -2448,6 +2475,11 @@ socket.on('pen', (status) => {
     }
     setPen(status);
     canDraw = isSketcher && hasPen();
+    if (pen.queue) {
+        // The clock is that of one go
+        if (pen.swapsAt !== null && timerInterval) startTimer(status.swapsInMs / 1000);
+        doneDrawingBtn.classList.toggle('hidden', !canDraw);
+    }
     Sabotage.passTo(canDraw);
     updateUndoButtons();
     updateBrushCursor();
@@ -2512,11 +2544,13 @@ function updateTitle() {
 
 function currentTitle() {
     const isShown = screen => !screen.classList.contains('hidden');
-    if (isShown(topicSelectionScreen)) return `${canPick ? 'Your turn! Pick a word' : 'Get ready to draw'} - Sketcher`;
+    if (isShown(topicSelectionScreen)) return `${hasImpostor() ? 'Your secret card' : canPick ? 'Your turn! Pick a word' : 'Get ready to draw'} - Sketcher`;
     if (isShown(gameScreen)) {
         if (Bluff.phase() && Bluff.phase() !== 'drafting') return `${timerDisplay.textContent} ${Bluff.tabTitle()} - Sketcher`.trim();
+        if (Impostor.phase()) return `${timerDisplay.textContent} ${Impostor.tabTitle()} - Sketcher`.trim();
+        if (hasImpostor() && isChoosing) return 'Dealing the cards - Sketcher';
         if (!timerInterval || isChoosing) return `${currentSketcherName} ${isOrAre()} choosing - Sketcher`;
-        return `${timerDisplay.textContent} ${canDraw ? 'Draw!' : isSketcher ? 'Your pen soon' : makesTitles() ? 'Watch the drawing' : canGuess ? 'Guess the word' : 'You got it'} - Sketcher`;
+        return `${timerDisplay.textContent} ${canDraw ? 'Draw!' : isSketcher ? 'Your pen soon' : makesTitles() || hasImpostor() ? 'Watch the drawing' : canGuess ? 'Guess the word' : 'You got it'} - Sketcher`;
     }
     if (isShown(roundEndScreen)) return 'Turn over - Sketcher';
     if (isShown(gameEndScreen)) return 'Game over - Sketcher';
@@ -2608,7 +2642,7 @@ function nextTurnText() {
     if (nextTurn.idle) return '';
     if (nextTurn.secondsLeft === null) return 'Waiting for players to come back';
     const seconds = Math.max(0, Math.ceil((nextTurnDeadline - Date.now()) / 1000));
-    const what = { turn: 'Next turn', round: `Round ${nextTurn.nextRound} starts`, end: 'Final scores' }[nextTurn.next];
+    const what = { turn: 'Next turn', round: hasImpostor() ? 'Next drawing' : `Round ${nextTurn.nextRound} starts`, end: 'Final scores' }[nextTurn.next];
     return `${what} in ${seconds}s`;
 }
 
@@ -2639,6 +2673,9 @@ function resetRoundState() {
     canDraw = false;
     canPick = false;
     topicChoices.classList.remove('is-view-only');
+    setRole(null);
+    playerColors = {};
+    document.getElementById('roleNote').classList.add('hidden');
     setPen(null);
     penStatus.textContent = '';
     canGuess = false;
@@ -2656,6 +2693,7 @@ function resetRoundState() {
     Sabotage.clear();
     Gallery.close();
     Bluff.close();
+    Impostor.close();
     doneDrawingBtn.classList.add('hidden');
     areTitlesIn = false;
     if (unifiedInput) unifiedInput.disabled = false;
@@ -2689,8 +2727,13 @@ function updateTimerDisplay() {
     const mins = Math.floor(seconds / 60);
     const secs = seconds % 60;
     timerDisplay.textContent = `${mins}:${secs.toString().padStart(2, '0')}`;
-    timerDisplay.classList.toggle('warning', seconds <= (isChoosing ? 5 : 10));
-    if (isChoosing) {
+    const isShort = pen !== null && Boolean(pen.queue); // Everyone's go is only a few seconds: no alarm bells
+    timerDisplay.classList.toggle('warning', seconds <= (isShort ? 3 : isChoosing ? 5 : 10));
+    if (isChoosing && hasImpostor()) {
+        topicCountdown.textContent = `The drawing starts in ${seconds}s`;
+    } else if (isShort) {
+        // renderPen() counts down aloud
+    } else if (isChoosing) {
         topicCountdown.textContent = canPick ? `Pick one in ${seconds}s, or we'll pick for you` : `The clock is ticking: ${seconds}s`;
     } else if (seconds === 10 || seconds === 5 || seconds === 3) {
         playSound('timerWarning');
@@ -2810,8 +2853,22 @@ function markArtists() {
     for (const li of playersScoresList.children) {
         const player = currentPlayers.find(p => p.id === li.dataset.playerId);
         const isArtist = Boolean(player && player.isArtist);
-        li.classList.toggle('is-drawing', isArtist);
-        li.classList.toggle('is-waiting-for-pen', isArtist && pen !== null && pen.holderId !== player.id);
+        const color = player && playerColors[player.id]; // Everyone draws: only point out whose go it is
+        const holdsPen = pen !== null && pen.holderId === li.dataset.playerId;
+        li.classList.toggle('is-drawing', color ? holdsPen : isArtist);
+        li.classList.toggle('is-waiting-for-pen', isArtist && pen !== null && !holdsPen);
+        let dot = li.querySelector('.player-ink');
+        if (!color) {
+            if (dot) dot.remove();
+            continue;
+        }
+        if (!dot) {
+            dot = document.createElement('i');
+            dot.className = 'player-ink';
+            dot.setAttribute('aria-hidden', 'true');
+            li.append(dot);
+        }
+        dot.style.backgroundColor = color;
     }
 }
 
@@ -3006,7 +3063,7 @@ function enterLobby(data) {
 socket.on('playerJoined', (data) => {
     if (data.progress) {
         showProgress(data.progress);
-        addGameMessage(data.playerId === myPlayerId ? "You're in! You get a turn to draw as well" : `${data.playerName} joined the game`, 'info');
+        addGameMessage(data.playerId === myPlayerId ? (hasImpostor() ? "You're in from the next drawing!" : "You're in! You get a turn to draw as well") : `${data.playerName} joined the game`, 'info');
     }
     setPlayers(data.players);
 });
@@ -3027,6 +3084,11 @@ function showWordPackInfo(difficulties, categories) {
 // "Round 1 of 2" and "Turn 3 of 5"
 function showProgress({ currentRound, totalRounds, turn, turnsInRound }) {
     const round = document.createElement('span');
+    if (hasImpostor()) {
+        round.textContent = `Drawing ${currentRound} of ${totalRounds}`;
+        roundInfo.replaceChildren(round);
+        return;
+    }
     round.textContent = `Round ${currentRound} of ${totalRounds}`;
     const turnSpan = document.createElement('span');
     turnSpan.className = 'turn-info';
@@ -3072,7 +3134,7 @@ socket.on('roundStarted', (data) => {
     
     showChoosingPhase(data.sketcherName, data.choiceTime);
     if (data.turn === 1) {
-        addGameMessage(data.currentRound === data.totalRounds && data.totalRounds > 1 ? 'Final round!' : `Round ${data.currentRound} begins!`, 'info');
+        addGameMessage(data.currentRound === data.totalRounds && data.totalRounds > 1 ? (hasImpostor() ? 'Last drawing!' : 'Final round!') : `${hasImpostor() ? 'Drawing' : 'Round'} ${data.currentRound} begins!`, 'info');
     }
     if (isSketcher) {
         playSound('yourTurn');
@@ -3091,8 +3153,9 @@ function showChoosingPhase(sketcherName, secondsLeft) {
     currentSketcherName = sketcherName;
     // For the faces next to it: see ui-fx.js
     currentSketcherInfo.dataset.artists = JSON.stringify(currentPlayers.filter(p => p.isArtist).map(({ name, avatar }) => ({ name, avatar })));
-    currentSketcherInfo.textContent = `${sketcherName} ${isOrAre()} choosing a word...`;
+    currentSketcherInfo.textContent = hasImpostor() ? 'The secret cards are being dealt' : `${sketcherName} ${isOrAre()} choosing a word...`;
     topicInfo.textContent = '';
+    if (hasImpostor() && !isSketcher) showTopic('', 'You play from the next drawing');
     topicCountdown.classList.remove('hidden');
     startTimer(secondsLeft);
     showScreen(isSketcher ? topicSelectionScreen : gameScreen);
@@ -3137,7 +3200,95 @@ function showTopicChoices({ topics, mashups, canPick: isPicker, partnerName }) {
     });
 }
 
+// Impostor. One of us doesn't know the word: see "The impostor" in server.js, and impostor.js for what
+// comes after the drawing. role: { isImpostor, word, category, color, maxSize }, or null
+const hasImpostor = () => currentMode !== null && Boolean(currentMode.impostor);
+const FULL_BRUSH = Number(brushSize.max);
+let ownBrushSize = null; // What it was before a role limited it
+
+function setRole(newRole) {
+    role = newRole;
+    drawingTools.classList.toggle('is-shared', role !== null);
+    if (role) {
+        ownBrushSize = ownBrushSize ?? brushSize.value;
+        brushSize.max = role.maxSize;
+    } else {
+        brushSize.max = FULL_BRUSH;
+        if (ownBrushSize !== null) brushSize.value = ownBrushSize;
+        ownBrushSize = null;
+    }
+    brushSizeValue.textContent = brushSize.value;
+    updateBrushCursor();
+}
+
+const categoryName = id => (id ? [...categoryBtns].find(btn => btn.dataset.value === id).textContent : null);
+
+socket.on('role', (data) => {
+    setRole(data);
+    showRoleCard();
+    updateTitle();
+});
+
+function showRoleCard() {
+    const category = categoryName(role.category);
+    topicHeading.textContent = role.isImpostor ? 'You are the impostor!' : 'You all draw this';
+    topicHeading.classList.add('long');
+    const card = document.createElement('div');
+    card.className = `topic-choice ${role.isImpostor ? 'is-impostor' : ''}`;
+    card.textContent = role.isImpostor ? '???' : role.word;
+    topicChoices.classList.add('is-view-only');
+    topicChoices.replaceChildren(card);
+    const note = document.getElementById('roleNote');
+    const dot = document.createElement('i');
+    dot.className = 'player-ink';
+    dot.style.backgroundColor = role.color;
+    note.replaceChildren(
+        role.isImpostor ? `${category ? `Your only clue: ${category}.` : 'No clues this time.'} Blend in and don't get caught!`
+            : `But one of you has no idea${category ? `, only a clue: ${category}` : ''}. Don't make it too easy for them!`,
+        document.createElement('br'), 'You draw in this colour: ', dot);
+    note.classList.remove('hidden');
+}
+
+socket.on('impostorPhase', (data) => {
+    if (Impostor.phase() !== data.phase) playSound(data.phase === 'accusing' ? 'roundStart' : 'reaction');
+    showImpostorPhase(data);
+});
+
+function showImpostorPhase(data) {
+    endDrawingPhase(data);
+    setRole(data.role);
+    setPen(null);
+    playerColors = Object.fromEntries(data.suspects.map(suspect => [suspect.playerId, suspect.color]));
+    // The scores would give it away
+    scoresToCome = data.players;
+    const isSecret = Impostor.isHidden(data);
+    setPlayers(isSecret ? data.players.map(player => ({ ...player, score: (currentPlayers.find(p => p.id === player.id) || player).score })) : data.players);
+    const isNew = Impostor.phase() !== data.phase;
+    Impostor.show(data);
+    const { info, text } = Impostor.headline();
+    currentSketcherInfo.textContent = info;
+    showTopic('', text);
+    setSilent(data.phase === 'lastguess');
+    if (data.phase === 'unmasked') stopTimer();
+    else startTimer(data.secondsLeft);
+    showScreen(gameScreen);
+    if (isNew && hasKeyboard && !document.querySelector('dialog[open]')) Impostor.focus();
+}
+
+let scoresToCome = [];
+const revealScores = () => setPlayers(currentPlayers.map(player => ({ ...player, score: (scoresToCome.find(p => p.id === player.id) || player).score })));
+
+socket.on('accusationCounted', (data) => {
+    Impostor.setVote(data.id);
+    playSound('reaction');
+});
+socket.on('accusationProgress', (data) => {
+    setPlayers(data.players);
+    Impostor.setWaiting(data.waitingFor);
+});
+
 socket.on('topicSelected', (data) => {
+    if (data.role !== undefined) setRole(data.role);
     setDrawing([]);
     currentSketcherName = data.sketcherName;
     setPen(data.pen);
@@ -3154,8 +3305,8 @@ socket.on('topicSelected', (data) => {
 function showDrawingPhase(topic, wordHint, secondsLeft, draft) {
     isChoosing = false;
     canDraw = isSketcher && hasPen();
-    canGuess = !isSketcher && !hasGuessedCorrectly && !makesTitles();
-    doneDrawingBtn.classList.toggle('hidden', !isSketcher || !makesTitles());
+    canGuess = !isSketcher && !hasGuessedCorrectly && !makesTitles() && !hasImpostor();
+    doneDrawingBtn.classList.toggle('hidden', hasImpostor() ? !canDraw : !isSketcher || !makesTitles());
     drawingTools.classList.toggle('hidden', !isSketcher);
     
     if (isSketcher) {
@@ -3166,11 +3317,17 @@ function showDrawingPhase(topic, wordHint, secondsLeft, draft) {
         } else {
             currentSketcherInfo.textContent = 'You are the sketcher!';
         }
-        showTopic('Draw: ', topic);
+        if (role && role.isImpostor) showTopic('', categoryName(role.category) ? `Fake it! Clue: ${categoryName(role.category)}` : 'Fake it! No clues');
+        else showTopic('Draw: ', topic ?? role.word);
         if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
     } else {
         currentSketcherInfo.textContent = `${currentSketcherName} ${isOrAre()} drawing...`;
-        if (makesTitles()) {
+        if (hasImpostor()) {
+            shownPenSeconds = null;
+            renderPen();
+            showTopic('', 'Spot who is faking it!');
+            if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
+        } else if (makesTitles()) {
             showTopic('', topic || 'Make up a fake title!');
             if (unifiedInput) unifiedInput.placeholder = 'Type a message...';
         } else if (hasGuessedCorrectly) {
@@ -3206,7 +3363,8 @@ socket.on('titlePhase', (data) => {
     showTitlePhase(data);
 });
 
-function showTitlePhase(data) {
+// The pens are down, but the turn goes on. drawn: how much of the drawing the server has
+function endDrawingPhase({ drawn }) {
     isChoosing = false;
     canDraw = false;
     canGuess = false;
@@ -3217,14 +3375,17 @@ function showTitlePhase(data) {
     strokeBatch = [];
     clearPreview();
     updateBrushCursor();
-    if (drawingHistory.length > data.drawn) setDrawing(drawingHistory.slice(0, data.drawn));
-    else if (drawingHistory.length < data.drawn) socket.emit('requestGameStateResync');
+    if (drawingHistory.length > drawn) setDrawing(drawingHistory.slice(0, drawn));
+    else if (drawingHistory.length < drawn) socket.emit('requestGameStateResync');
     
     drawingTools.classList.add('hidden');
     doneDrawingBtn.classList.add('hidden');
     setThrowsLeft(null);
     ThrowLayer.clear();
-    
+}
+
+function showTitlePhase(data) {
+    endDrawingPhase(data);
     setPlayers(data.players);
     const isNew = Bluff.phase() !== data.phase;
     Bluff.show(data, isSketcher);
@@ -3329,7 +3490,7 @@ socket.on('roundEnded', (data) => {
     const isTeam = currentMode !== null && currentMode.artists > 1 && Boolean(data.sketcherName);
     for (const id of ['revealedArtists', 'gameEndArtists']) {
         const line = document.getElementById(id);
-        line.textContent = isTeam ? `drawn by ${data.sketcherName}` : '';
+        line.textContent = isTeam ? `drawn by ${data.sketcherName === 'Everyone' ? 'everyone' : data.sketcherName}` : '';
         line.classList.toggle('hidden', !isTeam);
     }
     
@@ -3343,8 +3504,8 @@ socket.on('roundEnded', (data) => {
     document.getElementById('revealLabel').textContent = makesTitles() ? 'The real title was' : 'The word was';
     const fake = data.bestFake;
     const fakeLine = document.getElementById('revealedFake');
-    fakeLine.textContent = fake ? `Best fake: “${fake.title}” by ${fake.by}, fooled ${fake.fooled}` : '';
-    fakeLine.classList.toggle('hidden', !fake);
+    fakeLine.textContent = fake ? `Best fake: “${fake.title}” by ${fake.by}, fooled ${fake.fooled}` : Impostor.caption(data.impostor);
+    fakeLine.classList.toggle('hidden', !fakeLine.textContent);
     revealedTopic.classList.toggle('long', topic.length > 18);
     revealedMashup.classList.toggle('hidden', !data.isMashup);
     showScoreRows(finalScoresList, data.scores, data.scores);
@@ -3461,14 +3622,21 @@ function applyRoundState(data) {
     showWordPackInfo(data.difficulties, data.categories);
     showProgress(data);
     
+    setRole(data.role || null);
+    
     if (data.gameState === 'choosing') {
+        if (role) showRoleCard();
         if (data.topicChoices) showTopicChoices({ ...data, topics: data.topicChoices });
         showChoosingPhase(data.sketcherName, data.choiceTimeRemaining);
     } else {
         currentSketcherName = data.sketcherName;
         setPen(data.pen);
         // Our own canvas is ahead of the server's while we are drawing on it
-        if (!canDraw || data.titles) setDrawing(data.drawingData);
+        if (!canDraw || data.titles || data.impostor) setDrawing(data.drawingData);
+        if (data.impostor) {
+            showImpostorPhase(data.impostor);
+            return;
+        }
         if (data.titles) {
             ownTopic = data.currentTopic;
             showTitlePhase(data.titles);
@@ -3671,7 +3839,7 @@ socket.on('playerReconnected', (data) => {
 
 // Fault tolerance: Handle full game state resync
 socket.on('gameStateResync', (data) => {
-    if (data.gameState !== 'choosing' && data.gameState !== 'drawing' && !data.titles) return;
+    if (data.gameState !== 'choosing' && data.gameState !== 'drawing' && !data.titles && !data.impostor) return;
     applyRoundState(data);
     addGameMessage('Game state synced with server', 'info');
 });
