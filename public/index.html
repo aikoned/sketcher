@@ -148,37 +148,31 @@
                     <div class="twists" role="group" aria-label="Twists">
                         <div class="twist" data-setting="mashups">
                             <svg class="icon" aria-hidden="true"><use href="#i-dice"/></svg>
-                            <div class="twist-text"><label for="mashupsInput">Mash-up words</label><p id="mashupsInputHint">Combos like Penguin Toaster, for 1.5x points</p></div>
-                            <select id="mashupsInput" aria-describedby="mashupsInputHint">
-                                <option value="off" selected>Off</option>
-                                <option value="sometimes">Sometimes</option>
-                                <option value="always">Always</option>
-                            </select>
+                            <div class="twist-text"><label for="mashupsInput">Mash-up words</label><p id="mashupsInputHint">Like Penguin Toaster, for 1.5x points</p></div>
+                            <input type="checkbox" role="switch" class="switch" id="mashupsInput" aria-describedby="mashupsInputHint">
+                            <div class="how-often" role="radiogroup" aria-label="How often mash-up words come up">
+                                <label><input type="radio" name="mashupsOften" value="sometimes" checked><span>Sometimes</span></label>
+                                <label><input type="radio" name="mashupsOften" value="always"><span>Always</span></label>
+                            </div>
                         </div>
                         <div class="twist" data-setting="throwStuff">
                             <svg class="icon" aria-hidden="true"><use href="#i-splat"/></svg>
                             <div class="twist-text"><label for="throwStuffInput">Throw stuff</label><p id="throwStuffInputHint">Guessers can pelt the drawing with tomatoes and roses</p></div>
-                            <select id="throwStuffInput" aria-describedby="throwStuffInputHint">
-                                <option value="on" selected>On</option>
-                                <option value="off">Off</option>
-                            </select>
+                            <input type="checkbox" role="switch" class="switch" id="throwStuffInput" aria-describedby="throwStuffInputHint" checked>
                         </div>
                         <div class="twist" data-setting="chaos">
                             <svg class="icon" aria-hidden="true"><use href="#i-chaos"/></svg>
-                            <div class="twist-text"><label for="chaosInput">Chaos rounds</label><p id="chaosInputHint">Upside down, blindfold or one colour, for a whole round</p></div>
-                            <select id="chaosInput" aria-describedby="chaosInputHint">
-                                <option value="off" selected>Off</option>
-                                <option value="sometimes">Sometimes</option>
-                                <option value="always">Every round</option>
-                            </select>
+                            <div class="twist-text"><label for="chaosInput">Chaos rounds</label><p id="chaosInputHint">Upside down, blindfold, one colour</p></div>
+                            <input type="checkbox" role="switch" class="switch" id="chaosInput" aria-describedby="chaosInputHint">
+                            <div class="how-often" role="radiogroup" aria-label="How often there is a chaos round">
+                                <label><input type="radio" name="chaosOften" value="sometimes" checked><span>Sometimes</span></label>
+                                <label><input type="radio" name="chaosOften" value="always"><span>Every round</span></label>
+                            </div>
                         </div>
                         <div class="twist" data-setting="sabotage">
                             <svg class="icon" aria-hidden="true"><use href="#i-wobble"/></svg>
                             <div class="twist-text"><label for="sabotageInput">Sabotage</label><p id="sabotageInputHint">Guess it, then mess with the others (3+ players)</p></div>
-                            <select id="sabotageInput" aria-describedby="sabotageInputHint">
-                                <option value="off" selected>Off</option>
-                                <option value="on">On</option>
-                            </select>
+                            <input type="checkbox" role="switch" class="switch" id="sabotageInput" aria-describedby="sabotageInputHint">
                         </div>
                     </div>
                 </div>

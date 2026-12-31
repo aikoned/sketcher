@@ -550,10 +550,25 @@
     const HOLD = 4000, FADE = 900;
     const NOT_DESK = '.panel, .ticket, .name-badge, .join-ticket, .topic-choice, .btn, button, input, label, dialog, #gameScreen, .global-settings, .connection-overlay';
     let strokes = [], current = null, deskFrame = 0, deskColor = 0;
-    function sizeDesk() { desk.width = innerWidth; desk.height = innerHeight; }
+    function sizeDesk() {
+        const scale = devicePixelRatio || 1;
+        desk.width = innerWidth * scale;
+        desk.height = innerHeight * scale;
+        deskCtx.scale(scale, scale);
+    }
+    // Curves from halfway one step to halfway the next, so a fast pointer leaves no corners
+    function traceDesk(points) {
+        deskCtx.beginPath();
+        deskCtx.moveTo(...points[0]);
+        for (let i = 1; i < points.length - 1; i++) {
+            const [[x, y], [nextX, nextY]] = [points[i], points[i + 1]];
+            deskCtx.quadraticCurveTo(x, y, (x + nextX) / 2, (y + nextY) / 2);
+        }
+        deskCtx.lineTo(...points[points.length - 1]);
+    }
     function paintDesk(now) {
         deskCtx.globalAlpha = 1;
-        deskCtx.clearRect(0, 0, desk.width, desk.height);
+        deskCtx.clearRect(0, 0, innerWidth, innerHeight);
         deskCtx.lineCap = deskCtx.lineJoin = 'round';
         strokes = strokes.filter(s => s === current || now - s.end < HOLD + FADE);
         for (const s of strokes) {
@@ -561,8 +576,7 @@
             for (const [width, color] of [[13, INK], [7, s.color]]) {
                 deskCtx.lineWidth = width;
                 deskCtx.strokeStyle = color;
-                deskCtx.beginPath();
-                s.points.forEach(([x, y], i) => i ? deskCtx.lineTo(x, y) : deskCtx.moveTo(x, y));
+                traceDesk(s.points);
                 deskCtx.stroke();
             }
         }
@@ -574,10 +588,11 @@
         if (event.button !== 0 || !event.target.closest || event.target.closest(NOT_DESK)) return;
         current = { points: [[event.clientX, event.clientY]], color: MARKERS[deskColor++ % MARKERS.length], end: 0 };
         strokes.push(current);
+        document.body.classList.add('is-doodling'); // Nothing it passes gets selected
         if (!deskFrame) deskFrame = requestAnimationFrame(paintDesk);
     });
     document.addEventListener('pointermove', event => { if (current) current.points.push([event.clientX, event.clientY]); });
-    const endStroke = () => { if (current) { current.end = performance.now(); current = null; } };
+    const endStroke = () => { if (current) { current.end = performance.now(); current = null; document.body.classList.remove('is-doodling'); } };
     addEventListener('pointerup', endStroke);
     addEventListener('pointercancel', endStroke);
 })();

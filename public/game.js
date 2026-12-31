@@ -137,6 +137,7 @@ const throwStuffInput = document.getElementById('throwStuffInput');
 const mashupsInput = document.getElementById('mashupsInput');
 const chaosInput = document.getElementById('chaosInput');
 const sabotageInput = document.getElementById('sabotageInput');
+const howOftenInputs = [...document.querySelectorAll('.how-often input')];
 const modePicker = document.getElementById('modePicker');
 const settingsViewMode = document.getElementById('settingsViewMode');
 
@@ -632,16 +633,30 @@ for (const tabs of document.querySelectorAll('[role="tablist"]')) {
     });
 }
 
+// Mash-ups and chaos rounds: a switch, and how often once it is on
+const howOften = input => howOftenInputs.filter(radio => radio.closest('.twist') === input.closest('.twist'));
+
+function getFrequency(input) {
+    return input.checked ? howOften(input).find(radio => radio.checked).value : 'off';
+}
+
+// Off leaves the choice of how often alone, for when it is switched on again
+function setFrequency(input, value) {
+    const choice = howOften(input).find(radio => radio.value === value);
+    input.checked = choice !== undefined;
+    if (choice) choice.checked = true;
+}
+
 function basicSettings() {
     return {
         mode: currentMode ? currentMode.id : DEFAULT_SETTINGS.mode,
         rounds: parseInt(roundsInput.value) || DEFAULT_SETTINGS.rounds,
         drawTime: parseInt(drawTimeInput.value) || DEFAULT_SETTINGS.drawTime,
         maxHints: parseInt(maxHintsInput.value),
-        throwStuff: throwStuffInput.value === 'on',
-        mashups: mashupsInput.value,
-        chaos: chaosInput.value,
-        sabotage: sabotageInput.value === 'on'
+        throwStuff: throwStuffInput.checked,
+        mashups: getFrequency(mashupsInput),
+        chaos: getFrequency(chaosInput),
+        sabotage: sabotageInput.checked
     };
 }
 
@@ -665,7 +680,7 @@ function emitSettingsUpdate() {
     updateGameLength();
 }
 
-for (const input of [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, chaosInput, sabotageInput]) {
+for (const input of [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, chaosInput, sabotageInput, ...howOftenInputs]) {
     input.addEventListener('change', () => {
         emitSettingsUpdate();
         updateCustomWordsWarning();
@@ -1212,7 +1227,7 @@ function updateCustomWordsWarning(savedWords) {
     let warning = '';
     if (missing > 0) {
         warning = `Add ${missing} more ${missing === 1 ? 'word' : 'words'} to play with only your own. Until then ${currentMode && currentMode.titles ? 'ours' : 'the word packs'} are used too.`;
-    } else if (missingSingles > 0 && mashupsInput.value !== 'off' && currentMode && currentMode.settings.includes('mashups')) {
+    } else if (missingSingles > 0 && mashupsInput.checked && currentMode && currentMode.settings.includes('mashups')) {
         warning = `Mash-ups need ${missingSingles} more single ${missingSingles === 1 ? 'word' : 'words'}, like Penguin. Until then there won't be any.`;
     }
     const show = isHost && useCustomWordsOnly.checked && warning !== '';
@@ -1224,7 +1239,7 @@ function updateCustomWordsWarning(savedWords) {
 function setSettingsEditable(editable) {
     // Fixed once the game is on, also while the lobby is only shown because a turn was skipped
     const gameInputs = [roundsInput, drawTimeInput, maxHintsInput, throwStuffInput, mashupsInput, chaosInput, sabotageInput,
-        ...modePicker.querySelectorAll('input')];
+        ...howOftenInputs, ...modePicker.querySelectorAll('input')];
     const inputs = [customWordsInput, useCustomWordsOnly];
     const buttons = [saveCustomWordsBtn, ...wordPackToggleBtns];
     
@@ -1260,11 +1275,11 @@ function applySettingsFromServer(settings) {
         maxHintsInput.value = settings.maxHints;
     }
     if (settings.throwStuff !== undefined) {
-        throwStuffInput.value = settings.throwStuff ? 'on' : 'off';
+        throwStuffInput.checked = settings.throwStuff;
     }
-    if (settings.mashups !== undefined) mashupsInput.value = settings.mashups;
-    if (settings.chaos !== undefined) chaosInput.value = settings.chaos;
-    if (settings.sabotage !== undefined) sabotageInput.value = settings.sabotage ? 'on' : 'off';
+    if (settings.mashups !== undefined) setFrequency(mashupsInput, settings.mashups);
+    if (settings.chaos !== undefined) setFrequency(chaosInput, settings.chaos);
+    if (settings.sabotage !== undefined) sabotageInput.checked = settings.sabotage;
     if (settings.mode !== undefined) showMode(settings.mode);
     
     for (const [buttons, values] of [[difficultyBtns, settings.difficulties], [categoryBtns, settings.categories]]) {
@@ -1482,6 +1497,8 @@ speedBtns.forEach(btn => {
     });
 });
 
+const REPLAY_STEP_LENGTH = 8; // Canvas pixels
+
 function playReplay(replayData) {
     if (!replayCtx || isReplayPlaying) return;
     
@@ -1499,9 +1516,17 @@ function playReplay(replayData) {
             stopReplay();
             return;
         }
-        replayBoard.apply([replayData[index]]);
+        // A curve is many short segments: take them together, or fast strokes would play slowly
+        const step = [];
+        let length = 0;
+        do {
+            const action = replayData[index++];
+            step.push(action);
+            length += action.type === 'line' ? Math.hypot(action.x2 - action.x1, action.y2 - action.y1) : Infinity;
+        } while (length < REPLAY_STEP_LENGTH && index < replayData.length &&
+            replayData[index].type === 'line' && replayData[index].strokeId === step[0].strokeId);
+        replayBoard.apply(step);
         replayCtx.drawImage(replayBoard.canvas, 0, 0, replayCanvas.width, replayCanvas.height);
-        index++;
         // Apply speed multiplier (higher speed = shorter delay)
         replayTimer = setTimeout(replayStep, baseSpeed / replaySpeed);
     }
@@ -1806,6 +1831,8 @@ function initPreviewCanvas() {
     
     previewCtx = previewCanvas.getContext('2d');
     previewCtx.scale(CANVAS_SCALE, CANVAS_SCALE);
+    previewCtx.lineCap = 'round';
+    previewCtx.lineJoin = 'round';
 }
 
 // Keep the overlays exactly over the drawable area, i.e. inside the drawing canvas's border
@@ -2297,37 +2324,61 @@ function startDrawing(e) {
         startX: x,
         startY: y,
         x: x,
-        y: y
+        y: y,
+        tipX: x, // Where the pointer is: the line follows half a step behind, see bendStroke()
+        tipY: y
     };
     drawingCanvas.setPointerCapture(e.pointerId);
     
     if (currentTool !== 'shape') {
-        addStrokeSegment(x, y);
+        addStrokeSegments([{ x, y }]);
         if (!isErasing && !isInkFixed()) addRecentColor(activeStroke.color);
     }
 }
 
-function addStrokeSegment(x, y) {
-    const lineData = {
-        type: 'line',
-        strokeId: activeStroke.id,
-        x1: activeStroke.x,
-        y1: activeStroke.y,
-        x2: x,
-        y2: y,
-        color: activeStroke.color,
-        size: activeStroke.size,
-        opacity: activeStroke.opacity
-    };
-    activeStroke.x = x;
-    activeStroke.y = y;
+const strokeSegment = ({ id, color, size, opacity }, from, to) =>
+    ({ type: 'line', strokeId: id, x1: from.x, y1: from.y, x2: to.x, y2: to.y, color, size, opacity });
+
+function addStrokeSegments(points) {
+    const segments = points.map((point, i) => strokeSegment(activeStroke, i ? points[i - 1] : activeStroke, point));
+    ({ x: activeStroke.x, y: activeStroke.y } = points[points.length - 1]);
     
     // Draw locally immediately for responsiveness
-    addOwnActions([lineData]);
+    addOwnActions(segments);
     
     // Performance: Batch strokes instead of sending every pointermove
-    strokeBatch.push(lineData);
+    strokeBatch.push(...segments);
     scheduleStrokeBatchSend();
+}
+
+// A fast pointer reports few points, and straight lines between them make corners. So the line
+// curves from halfway one step to halfway the next, bending towards the point in between. It is cut
+// into segments here, which everyone then draws the same way.
+const CURVE_TOLERANCE = 0.2; // How far a segment may be from the true curve, in canvas pixels
+const MAX_CURVE_SEGMENTS = 16;
+
+function bendStroke(x, y) {
+    const { x: fromX, y: fromY, tipX, tipY } = activeStroke;
+    const tidy = value => Math.round(value * 100) / 100;
+    const toX = tidy((tipX + x) / 2);
+    const toY = tidy((tipY + y) / 2);
+    const isFirst = fromX === tipX && fromY === tipY; // Nothing to bend yet
+    const bend = isFirst ? 0 : Math.hypot(fromX - 2 * tipX + toX, fromY - 2 * tipY + toY) / 4;
+    const count = Math.min(Math.max(Math.ceil(Math.sqrt(bend / CURVE_TOLERANCE)), 1), MAX_CURVE_SEGMENTS);
+    const points = [];
+    for (let i = 1; i <= count; i++) {
+        const t = i / count;
+        const mix = (from, tip, to) => tidy((1 - t) ** 2 * from + 2 * t * (1 - t) * tip + t ** 2 * to);
+        points.push({ x: mix(fromX, tipX, toX), y: mix(fromY, tipY, toY) });
+    }
+    activeStroke.tipX = x;
+    activeStroke.tipY = y;
+    addStrokeSegments(points);
+    
+    // Until the next step, only we see the last bit up to the pointer. On a see-through stroke it
+    // would show as a darker patch.
+    clearPreview();
+    if (activeStroke.opacity === 1) paintSegments(previewCtx, [strokeSegment(activeStroke, activeStroke, { x, y })]);
 }
 
 function activeShapeAction() {
@@ -2368,8 +2419,8 @@ function draw(e) {
         activeStroke.y = y;
         clearPreview();
         paintShape(previewCtx, activeShapeAction());
-    } else if (x !== activeStroke.x || y !== activeStroke.y) {
-        addStrokeSegment(x, y);
+    } else if (x !== activeStroke.tipX || y !== activeStroke.tipY) {
+        bendStroke(x, y);
     }
 }
 
@@ -2404,8 +2455,8 @@ function stopDrawing(e) {
 function finishStroke() {
     if (!activeStroke) return;
     
+    clearPreview();
     if (activeStroke.tool === 'shape') {
-        clearPreview();
         const shapeData = activeShapeAction();
         if (shapeData.x1 !== shapeData.x2 || shapeData.y1 !== shapeData.y2) {
             addOwnActions([shapeData]);
@@ -2413,6 +2464,9 @@ function finishStroke() {
             addRecentColor(shapeData.color);
         }
     } else {
+        // The last half step, up to where the pointer is
+        const { x, y, tipX, tipY } = activeStroke;
+        if (x !== tipX || y !== tipY) addStrokeSegments([{ x: tipX, y: tipY }]);
         flushStrokeBatch();
     }
     activeStroke = null;
