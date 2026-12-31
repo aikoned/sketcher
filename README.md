@@ -89,6 +89,14 @@ Other optional environment variables:
 
 `TEST_MODE=1` adds a game mode with other requirements and fewer settings, for testing the mode picker. Don't set it on a public server.
 
+### Testing
+```bash
+npm install
+npm test
+```
+
+The tests are in `test/server/` and need Node.js 22 or later. They start the real server on a free port and play against it with `socket.io-client`. So far they cover lobbies: joining, settings, the host, rejoining, starting over and malformed messages.
+
 ### Game modes
 Modes are listed in `GAME_MODES` in `server.js`: a name, a one-line description, the fewest players to start and to carry on, how many draw together (`artists`), whether titles are written and voted on instead of guessed (`titles`), the seconds that follow the drawing (`afterDrawing`, for the estimated game length) and which settings apply. In `settings`, `packs` is the word packs and `words` is the host's own words. The lobby shows a picker when there is more than one.
 
@@ -125,6 +133,9 @@ Sketcher/
 │   ├── doodles.svg    # Background pattern
 │   ├── favicon.svg
 │   └── fonts/         # Self-hosted fonts and their licenses
+├── test/
+│   ├── server/        # Server tests and their shared helpers
+│   └── support/       # Starts the server for a test
 └── README.md          # This file
 ```
 
